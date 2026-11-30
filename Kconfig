@@ -148,6 +148,27 @@ config LINKR_BLE_BRIDGE_UART_BAUD_RATE
 	  Default bridge UART baud rate. Typical SBC console values are 115200,
 	  1500000, 921600, and 1000000.
 
+config LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG
+	bool "Remember the bridge UART configuration across reboots"
+	depends on SETTINGS
+	default n
+	help
+	  Keep the line settings a host applied with @u= in the settings
+	  partition and restore them at boot, so a board whose console runs at
+	  a rate other than CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE does not
+	  come back at the compile-time default after every power cycle.
+
+	  This is a property of the installation, not of the firmware release:
+	  the official boards keep it off and stay on the compile-time default,
+	  and a target that is swapped for a different console rate has to be
+	  reset with @u default. The WROOM development board turns it on in its
+	  board conf.
+
+	  A stored value cannot lock anyone out: the Management Service runs
+	  over BLE, not this port, so @u= or @u default still answers, and a
+	  factory reset erases the settings partition. A record that fails to
+	  decode or configure is ignored and the board default is used.
+
 config LINKR_BLE_BRIDGE_UART_AUTOBAUD
 	bool "Enable on-demand bridge UART line-rate detection"
 	depends on SOC_SERIES_ESP32
