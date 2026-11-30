@@ -1,0 +1,210 @@
+#include <assert.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+
+typedef long ssize_t;
+
+/* ---- the Zephyr shapes the production file needs ---- */
+enum uart_config_parity {
+	UART_CFG_PARITY_NONE,
+	UART_CFG_PARITY_ODD,
+	UART_CFG_PARITY_EVEN,
+	UART_CFG_PARITY_MARK,
+	UART_CFG_PARITY_SPACE,
+};
+enum uart_config_stop_bits {
+	UART_CFG_STOP_BITS_0_5,
+	UART_CFG_STOP_BITS_1,
+	UART_CFG_STOP_BITS_1_5,
+	UART_CFG_STOP_BITS_2,
+};
+enum uart_config_data_bits {
+	UART_CFG_DATA_BITS_5,
+	UART_CFG_DATA_BITS_6,
+	UART_CFG_DATA_BITS_7,
+	UART_CFG_DATA_BITS_8,
+	UART_CFG_DATA_BITS_9,
+};
+enum uart_config_flow_control {
+	UART_CFG_FLOW_CTRL_NONE,
+	UART_CFG_FLOW_CTRL_RTS_CTS,
+	UART_CFG_FLOW_CTRL_DTR_DSR,
+	UART_CFG_FLOW_CTRL_RS485,
+};
+struct uart_config {
+	uint32_t baudrate;
+	enum uart_config_parity parity;
+	enum uart_config_stop_bits stop_bits;
+	enum uart_config_data_bits data_bits;
+	enum uart_config_flow_control flow_ctrl;
+};
+
+#define LINKR_UART_CFG_BLOB_LEN 9u
+#define IS_ENABLED(x) ((x) != 0)
+
+/* ---- settings/NVS, one key ---- */
+#define KEY "linkr/uart"
+static uint8_t stored[64];
+static size_t stored_len;
+static bool present;
+static int save_error;
+static int load_error;
+static int delete_error;
+
+int settings_save_one(const char *name, const void *value, size_t len)
+{
+	if (strcmp(name, KEY) != 0) return -EINVAL;
+	if (save_error) return save_error;
+	if (len > sizeof(stored)) return -ENOSPC;
+	memcpy(stored, value, len);
+	stored_len = len;
+	present = true;
+	return 0;
+}
+
+ssize_t settings_load_one(const char *name, void *buf, size_t buf_len)
+{
+	if (strcmp(name, KEY) != 0 || !present) return -ENOENT;
+	if (load_error) return load_error;
+	if (stored_len > buf_len) return -ENOSPC;
+	memcpy(buf, stored, stored_len);
+	return (ssize_t)stored_len;
+}
+
+int settings_delete(const char *name)
+{
+	if (strcmp(name, KEY) != 0) return -EINVAL;
+	if (delete_error) return delete_error;
+	if (!present) return -ENOENT;
+	present = false;
+	stored_len = 0;
+	return 0;
+}
+
+/* ---- the real implementation ---- */
+#include "uart_cfg_production.inc"
+
+static void reset_storage(void)
+{
+	memset(stored, 0, sizeof(stored));
+	stored_len = 0;
+	present = false;
+	save_error = 0;
+	load_error = 0;
+	delete_error = 0;
+}
+
+static bool same(const struct uart_config *a, const struct uart_config *b)
+{
+	return a->baudrate == b->baudrate && a->parity == b->parity &&
+	       a->stop_bits == b->stop_bits && a->data_bits == b->data_bits &&
+	       a->flow_ctrl == b->flow_ctrl;
+}
+
+int main(void)
+{
+	const struct uart_config swan = {
+		.baudrate = 1500000,
+		.parity = UART_CFG_PARITY_NONE,
+		.stop_bits = UART_CFG_STOP_BITS_1,
+		.data_bits = UART_CFG_DATA_BITS_8,
+		.flow_ctrl = UART_CFG_FLOW_CTRL_NONE,
+	};
+	const struct uart_config odd = {
+		.baudrate = 921600,
+		.parity = UART_CFG_PARITY_EVEN,
+		.stop_bits = UART_CFG_STOP_BITS_2,
+		.data_bits = UART_CFG_DATA_BITS_7,
+		.flow_ctrl = UART_CFG_FLOW_CTRL_RTS_CTS,
+	};
+	uint8_t blob[LINKR_UART_CFG_BLOB_LEN + 4];
+	struct uart_config out;
+
+	/* ---- encode/decode round trips ---- */
+	assert(linkr_uart_cfg_encode(&swan, blob) == LINKR_UART_CFG_BLOB_LEN);
+	assert(blob[0] == 1u);
+	memset(&out, 0, sizeof(out));
+	assert(linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	assert(same(&out, &swan));
+
+	linkr_uart_cfg_encode(&odd, blob);
+	memset(&out, 0, sizeof(out));
+	assert(linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	assert(same(&out, &odd));
+
+	/* ---- anything this firmware could not have written is refused ---- */
+	linkr_uart_cfg_encode(&swan, blob);
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN - 1, &out));
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN + 1, &out));
+	assert(!linkr_uart_cfg_decode(NULL, LINKR_UART_CFG_BLOB_LEN, &out));
+
+	blob[0] = 2u; /* future version */
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	blob[0] = 1u;
+
+	blob[1] = UART_CFG_DATA_BITS_9; /* the parser never writes 9 data bits */
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	blob[1] = UART_CFG_DATA_BITS_8;
+
+	blob[4] = UART_CFG_FLOW_CTRL_RS485; /* @u= only offers none or RTS/CTS */
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	blob[4] = UART_CFG_FLOW_CTRL_NONE;
+
+	/* baud below 300 / above 3 Mbit */
+	blob[5] = 0x2b; blob[6] = 0x01; blob[7] = 0; blob[8] = 0;
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	blob[5] = 0xc1; blob[6] = 0xc7; blob[7] = 0x2d; blob[8] = 0;
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+
+	/* ---- store / restore / clear ---- */
+	reset_storage();
+	assert(linkr_uart_cfg_restore(&out) == 1); /* nothing saved */
+
+	assert(linkr_uart_cfg_store(&swan) == 0);
+	memset(&out, 0, sizeof(out));
+	assert(linkr_uart_cfg_restore(&out) == 0);
+	assert(same(&out, &swan));
+
+	/* A torn write (short record) reads as "no record", not garbage. */
+	stored_len = 4;
+	assert(linkr_uart_cfg_restore(&out) == 1);
+
+	/* So does a record longer than this firmware writes (-ENOSPC): a
+	 * foreign or newer record must not warn on every boot. */
+	stored_len = LINKR_UART_CFG_BLOB_LEN + 1;
+	assert(linkr_uart_cfg_restore(&out) == 1);
+
+	/* Replacing the record keeps only the newest value. */
+	stored_len = 0;
+	assert(linkr_uart_cfg_store(&odd) == 0);
+	assert(linkr_uart_cfg_restore(&out) == 0);
+	assert(same(&out, &odd));
+
+	/* @u default forgets it; a key that is already absent is not an
+	 * error for the caller. */
+	assert(linkr_uart_cfg_clear() == 0);
+	assert(linkr_uart_cfg_restore(&out) == 1);
+	assert(linkr_uart_cfg_clear() == 0);
+	delete_error = -EIO;
+	assert(linkr_uart_cfg_clear() == -EIO);
+
+	/* Storage errors are reported, not swallowed. */
+	save_error = -EIO;
+	assert(linkr_uart_cfg_store(&swan) == -EIO);
+	save_error = 0;
+	assert(linkr_uart_cfg_store(&swan) == 0);
+	load_error = -EIO;
+	assert(linkr_uart_cfg_restore(&out) == -EIO);
+	load_error = 0;
+
+	/* Encoding a NULL record is a programming error, not a crash. */
+	assert(linkr_uart_cfg_store(NULL) == -EINVAL);
+	assert(linkr_uart_cfg_restore(NULL) == -EINVAL);
+
+	printf("uart cfg store: all assertions passed\n");
+	return 0;
+}

@@ -112,6 +112,13 @@ jobs:
           else
             grep -qx 'CONFIG_LINKR_BLE_BRIDGE_WEBDAV=y' "${config}"
           fi
+          # Only the WROOM development board remembers the line settings a
+          # host applied; every other image stays on its compile-time default.
+          if [ "${{ matrix.slug }}" = "esp32-wroom-32" ]; then
+            grep -qx 'CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG=y' "${config}"
+          else
+            grep -qx '# CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG is not set' "${config}"
+          fi
           grep -qx 'CONFIG_LINKR_BLE_BRIDGE_WS_BRIDGE=y' "${config}"
           grep -qx 'CONFIG_LINKR_BLE_BRIDGE_UART_RX_DROP_NO_CONN=y' "${config}"
           grep -qx 'CONFIG_WIFI=y' "${config}"

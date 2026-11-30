@@ -30,6 +30,13 @@ for board in $boards; do
   else
     grep -qx 'CONFIG_LINKR_BLE_BRIDGE_WEBDAV=y' "$config"
   fi
+  # Only the WROOM development board remembers the line settings a host
+  # applied; every other board stays on its compile-time default.
+  if [ "$board" = "esp32_devkitc/esp32/procpu" ]; then
+    grep -qx 'CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG=y' "$config"
+  else
+    grep -qx '# CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG is not set' "$config"
+  fi
   grep -qx 'CONFIG_NETWORKING=y' "$config"
   grep -qx '# CONFIG_WIFI_STA_AUTO_DHCPV4 is not set' "$config"
   grep -qx 'CONFIG_NET_TCP=y' "$config"
