@@ -35,12 +35,16 @@ on:
   # called workflow's own release job is gated on a linkr-tui-v* tag, so the
   # project release job can attach the same archives to its own release.
   workflow_call:
+    inputs:
+      source_sha:
+        description: Tagged source commit for a project release
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: linkr-tui-${{ github.ref }}
+  group: linkr-tui-${{ inputs.source_sha || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -63,6 +67,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
 
       # rust-toolchain.toml names the channel, the components and the ten
       # targets, so there is nothing to install here beyond honouring it.
@@ -135,6 +141,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
 
       # The C in the dependency tree (aws-lc-sys) is compiled for the target,
       # check or no check, so the cross C compilers are what this job needs.
@@ -245,6 +253,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
 
       - name: Install what the link needs
         if: matrix.apt != ''
@@ -261,7 +271,17 @@ jobs:
       - name: Stage the target's libdbus
         if: matrix.stage
         shell: bash
-        run: dev/stage-cross-dbus.sh "${{ matrix.target }}" >> "$GITHUB_ENV"
+        run: |
+          set -euo pipefail
+          helper=dev/stage-cross-dbus.sh
+          # A tagged rebuild uses the current CI host setup with the tagged
+          # crate, toolchain, packaging scripts and lockfile.
+          if [[ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+            git fetch --no-tags --depth=1 origin "$GITHUB_SHA"
+            helper="$RUNNER_TEMP/stage-cross-dbus.sh"
+            git show "${GITHUB_SHA}:tools/linkr-tui/dev/stage-cross-dbus.sh" > "$helper"
+          fi
+          sh "$helper" "${{ matrix.target }}" >> "$GITHUB_ENV"
 
       - name: Point cargo at the linker
         if: matrix.linker_var != ''

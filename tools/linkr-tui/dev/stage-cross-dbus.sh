@@ -33,13 +33,13 @@ set -eu
 target=${1:?usage: stage-cross-dbus.sh <target> [stage]}
 case "$target" in
   x86_64-unknown-linux-gnu)
-    arch=amd64; multiarch=x86_64-linux-gnu; base=http://archive.ubuntu.com/ubuntu/pool/main ;;
+    arch=amd64; multiarch=x86_64-linux-gnu; base=https://archive.ubuntu.com/ubuntu ;;
   aarch64-unknown-linux-gnu)
-    arch=arm64; multiarch=aarch64-linux-gnu; base=http://ports.ubuntu.com/ubuntu-ports/pool/main ;;
+    arch=arm64; multiarch=aarch64-linux-gnu; base=https://ports.ubuntu.com/ubuntu-ports ;;
   armv7-unknown-linux-gnueabihf)
-    arch=armhf; multiarch=arm-linux-gnueabihf; base=http://ports.ubuntu.com/ubuntu-ports/pool/main ;;
+    arch=armhf; multiarch=arm-linux-gnueabihf; base=https://ports.ubuntu.com/ubuntu-ports ;;
   i686-unknown-linux-gnu)
-    arch=i386; multiarch=i386-linux-gnu; base=http://archive.ubuntu.com/ubuntu/pool/main ;;
+    arch=i386; multiarch=i386-linux-gnu; base=https://archive.ubuntu.com/ubuntu ;;
   *)
     echo "error: $target has no staged DBus here" >&2
     exit 1 ;;
@@ -48,35 +48,33 @@ esac
 stage=${2:-/tmp/linkr-cross-$arch}
 mkdir -p "$stage"
 
-# fetch() takes the package's directory on the archive and a pattern for its
-# file name, and picks the newest match — the pool is flat and holds every
-# version ever shipped, so "the last one in version order" is the release.
-#
-# A fetch that finds nothing *returns* rather than exits, because two of the
-# four packages are optional: the callers that want one say so with `|| true`,
-# which can catch a status but not a `exit`.
-fetch() {
-  dir=$1 pattern=$2
-  deb=$(curl -fsSL "$base/$dir/" | grep -oE "$pattern" | sort -V | tail -1)
-  if [ -z "$deb" ]; then
-    echo "error: no $pattern in $base/$dir/" >&2
-    return 1
-  fi
-  echo "fetching $deb" >&2
-  curl -fsSL -o "/tmp/$deb" "$base/$dir/$deb"
-  dpkg-deb -x "/tmp/$deb" "$stage"
+# The Ubuntu pool directory is not a package index. Its listing can be
+# unavailable even while the packages are downloadable, and mixing releases
+# can select incompatible libdbus and systemd packages. Ask APT for one signed
+# suite and architecture, without changing the host's sources or package state.
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/lists/partial" "$work/packages"
+printf 'deb [arch=%s signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] %s noble main\n' \
+  "$arch" "$base" > "$work/sources.list"
+
+target_apt() {
+  apt-get -o "Dir::Etc::sourcelist=$work/sources.list" \
+    -o Dir::Etc::sourceparts=- -o "Dir::State::lists=$work/lists" \
+    -o Dir::State::status=/dev/null -o Dir::Cache::pkgcache="" \
+    -o Dir::Cache::srcpkgcache="" -o "APT::Architecture=$arch" \
+    -o Acquire::Retries=3 "$@"
 }
 
-# The dev package's `libdbus-1.so` points at the runtime library, which only
-# the runtime package ships; with it missing the symlink dangles, `-ldbus-1`
-# falls back to the static archive in the dev tree, and that archive wants
-# systemd's `sd_listen_fds` at link time. The systemd packages are fetched for
-# that reason, and are allowed to be missing: the flag above covers i386, and
-# an ARM archive that has dropped them still links.
-fetch d/dbus    "libdbus-1-dev_[^\"]*_${arch}\.deb"
-fetch d/dbus    "libdbus-1-3_[^\"]*_${arch}\.deb"
-fetch s/systemd "libsystemd-dev_[^\"]*_${arch}\.deb" || true
-fetch s/systemd "libsystemd0_[^\"]*_${arch}\.deb" || true
+target_apt update >&2
+(
+  cd "$work/packages"
+  target_apt download "libdbus-1-dev:$arch" "libdbus-1-3:$arch" \
+    "libsystemd-dev:$arch" "libsystemd0:$arch" >&2
+)
+for deb in "$work/packages/"*.deb; do
+  dpkg-deb -x "$deb" "$stage"
+done
 
 pc="$stage/usr/lib/$multiarch/pkgconfig"
 sed -i -E "s#^(prefix|exec_prefix|libdir|includedir)=/usr#\1=$stage/usr#" \
