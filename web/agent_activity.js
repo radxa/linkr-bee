@@ -1,7 +1,7 @@
 /* Presentation only: these disclosures never change Pi's history, permissions
  * or tool execution. Only provider-supplied reasoning is rendered as reasoning. */
 import {renderAssistantMarkdown} from './agent_markdown.js';
-const REASONING_LIMIT = 12000;
+const MARKDOWN_PREVIEW_LIMIT = 12000;
 
 export function createAgentActivity({messages, text, onChange = null}) {
   let current = null;
@@ -62,14 +62,26 @@ export function createAgentActivity({messages, text, onChange = null}) {
       const summary = document.createElement('summary'); summary.textContent = text('reasoning');
       const body = document.createElement('div'); body.className = 'agent-message-text';
       details.append(summary,body); row.append(details); attach(row);
-      const note = document.createElement('p'); note.className = 'agent-reasoning-note'; note.hidden = true; note.textContent = text('truncated'); details.append(note);
       let source = '', frame = 0;
+      function scheduleRender() {
+        if (!details.open || frame) return;
+        frame = requestAnimationFrame(() => {
+          frame = 0;
+          if (!details.open || !body.isConnected) return;
+          // Long streams stay readable without repeatedly parsing a large Markdown document.
+          if (source.length > MARKDOWN_PREVIEW_LIMIT) {
+            body.classList.remove('agent-markdown');
+            body.textContent = source;
+          } else {
+            renderAssistantMarkdown(body, source);
+          }
+        });
+      }
+      details.addEventListener('toggle', scheduleRender);
       return {
         update(value, append = false) {
-          const next = append ? source + value : value;
-          note.hidden = next.length <= REASONING_LIMIT;
-          source = next.slice(0, REASONING_LIMIT);
-          if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (body.isConnected) renderAssistantMarkdown(body, source); });
+          source = append ? source + value : value;
+          scheduleRender();
         },
       };
     },

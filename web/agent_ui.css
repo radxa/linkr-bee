@@ -33,7 +33,10 @@
 .agent-reasoning > summary { display: flex; align-items: center; gap: 6px; min-height: 36px; margin: 0; color: var(--muted); font-size: 12px; cursor: pointer; list-style: none; }
 .agent-reasoning > summary::-webkit-details-marker { display: none; }
 .agent-reasoning .agent-message-text { padding-block: 8px; }
-.agent-reasoning-note { margin: 4px 0; color: var(--muted); font-size: 11px; }
+.agent-output-more > summary { min-height: 36px; align-content: center; cursor: pointer; color: var(--muted); }
+@media (pointer: coarse) {
+  .agent-output-more > summary { min-height: 44px; }
+}
 
 .agent-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; margin: 0; padding: 10px; align-items: end; background: var(--terminal); }
 .agent-question textarea { padding: 10px 12px; line-height: 22px; background: var(--panel-2); border-color: var(--line-strong); border-radius: var(--control-radius); caret-color: var(--accent); scrollbar-width: thin; }
@@ -43,11 +46,18 @@
 .agent-input-hint { grid-column: 1 / -1; color: var(--muted); font-size: 11px; line-height: 1.4; }
 .agent-status { padding: 4px 12px; font-size: 11px; }
 .agent-usage { padding: 2px 12px 6px; font-size: 11px; }
+.agent-transcript-footer { display: flex; flex: 0 0 auto; align-items: center; min-width: 0; }
+.agent-transcript-footer .agent-usage { min-width: 0; overflow-wrap: anywhere; }
+.agent-transcript-footer .agent-usage:empty { display: none; }
+#agentJumpLatest { flex: 0 0 auto; margin: 2px 10px 4px auto; min-height: 36px; }
+@media (pointer: coarse) { #agentJumpLatest { min-height: 44px; } }
+.agent-awaiting-choice #agentJumpLatest { display: none; }
 .agent-queue-controls { padding: 6px 12px; background: var(--terminal); }
 .agent-queue-help { color: var(--muted); font-size: 11px; }
 .agent-queue-help > summary { cursor: pointer; min-height: 28px; }
 .agent-queue-help p { padding-block: 4px; }
 .agent-queue-controls .agent-actions { gap: 6px; }
+.agent-queue-controls .agent-actions[hidden] { display: none; }
 .agent-awaiting-choice .agent-form { grid-template-columns: 1fr; }
 .agent-awaiting-choice .agent-input-hint { display: none; }
 @media (max-width: 600px) {

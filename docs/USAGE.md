@@ -202,6 +202,8 @@ When a required detail or preference is missing, the assistant can show an optio
 
 Tool calls and intermediate notes appear under a collapsed **Activity** row; model-supplied reasoning has its own disclosure. Final answers remain in the conversation, and required approvals open automatically. **Enter** sends, **Shift+Enter** inserts a newline. While running, Enter queues a follow-up; Ctrl/Cmd+Enter adds guidance to the current task.
 
+Submitting a choice resumes the current question. Foreground and resident tasks can continue until they finish or you press **Stop**. The 32-turn, 96-call and 15-minute thresholds apply to automatic authorization. Once it expires, the assistant can still observe logs, monitor executions and propose another serial command. Approve that command in the foreground conversation or on the phone for a resident task. Rejecting it sends no input.
+
 | Mode | Serial input policy |
 | --- | --- |
 | Manual | Every proposed input waits for approval. |

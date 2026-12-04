@@ -19,10 +19,19 @@ export const SESSION_MAX_BYTES = 96000;
 export const SESSION_DEVICES = 8;
 
 function trimDisplay(display) {
-  return (Array.isArray(display) ? display : [])
-    .filter((entry) => entry && (entry.role === "user" || entry.role === "assistant") && typeof entry.text === "string" && entry.text.trim())
-    .map((entry) => ({ role: entry.role, text: entry.text.slice(0, SESSION_ENTRY_CHARS), ...(entry.kind === "activity" ? {kind:"activity"} : {}) }))
-    .slice(-SESSION_DISPLAY);
+  return (Array.isArray(display) ? display : []).flatMap(entry => {
+    if (typeof entry?.text !== "string" || !entry.text.trim()) return [];
+    const text = entry.text.slice(0, SESSION_ENTRY_CHARS);
+    if (entry.role === "ask_user") {
+      if (entry.status === "answered" && typeof entry.reply === "string" && entry.reply.trim()) {
+        return [{role: "ask_user", text, status: "answered", reply: entry.reply.slice(0, SESSION_ENTRY_CHARS)}];
+      }
+      if (entry.status === "skipped") return [{role: "ask_user", text, status: "skipped"}];
+      return [];
+    }
+    if (entry.role !== "user" && entry.role !== "assistant") return [];
+    return [{role: entry.role, text, ...(entry.kind === "activity" ? {kind: "activity"} : {})}];
+  }).slice(-SESSION_DISPLAY);
 }
 
 function size(messages) {
