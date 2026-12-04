@@ -19,14 +19,11 @@ function executionModeSection(mode) {
   return mode === RESIDENT_AUTHORITY_MODE ? residentAuthorityText() : executionModePrompt(mode);
 }
 
-/* Limits are stated to the model so it can report them honestly. The panel run
- * has a 15-minute wall clock; a resident task has no wall-clock limit (its
- * caller may set one through the task API), so it must not claim one. */
 function limitsText(mode) {
   if (mode === RESIDENT_AUTHORITY_MODE) {
-    return "Limits are set by the task that started this run (at most 64 model turns and 200 tool calls); there is no wall-clock limit, and the run ends when it returns or the phone owner cancels it.";
+    return "By default there is no wall-clock limit or task-wide turn or tool-call limit. The caller can set a task budget or deadline. When startup authorization expires, ask for each further serial input through the command approval tool path. Finish when the task is answered or the owner stops it.";
   }
-  return "Limits are 32 model turns, 96 tool calls and 15 minutes per question; at a limit report what may still be running and how to resume observation.";
+  return "Use the available tools to answer the question. Continue after the user answers a choice. Report any unresolved execution and how to observe it.";
 }
 
 export function focusedSystemPrompt(mode, catalog) {

@@ -1,6 +1,7 @@
 import { PROFILE_PROBE } from "../../web/device_profile.js";
 import { Agent } from "@earendil-works/pi-agent-core";
-import { Type, createInitialSystemMessage, toToolDeclaration, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
+import { arr, bool, int, obj, opt, str } from "@earendil-works/pi-schema";
+import { StringEnum, createInitialSystemMessage, toToolDeclaration, getCurrentSystemPrompt, getCurrentTools } from "@earendil-works/pi-ai";
 import { streamSimple as streamOpenAiCompletions } from "@earendil-works/pi-ai/api/openai-completions";
 import { streamSimple as streamAnthropicMessages } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { streamSimple as streamGoogleGenerativeAi } from "@earendil-works/pi-ai/api/google-generative-ai";
@@ -32,6 +33,15 @@ const PROVIDER_STREAMS = {
 export const AGENT_PROVIDER_IDS = Object.keys(PROVIDER_STREAMS);
 const UART_TOOLS = new Set(['send_serial_input','run_shell_command','probe_device_profile','probe_tools',
   'probe_download_tools','download_to_target','verify_target_file','verify_target_service','read_target_file']);
+// These tools operate on the conversation or observe data already received locally.
+const LOCAL_TOOLS = new Set(['ask_user', 'load_tools', 'load_skill', 'get_task_checkpoint', 'update_task_plan',
+  'get_device_status', 'read_serial_log', 'search_serial_log', 'inspect_serial_execution',
+  'monitor_serial_execution', 'wait_for_serial_output', 'watch_serial_output', 'remember_target_note']);
+// These bridge operations have a fixed read interface or an approval of their own.
+const BRIDGE_TOOLS = new Set(['get_accessory_diagnostics', 'wifi_scan', 'set_uart_config', 'set_wifi', 'set_webdav']);
+const AUTOMATIC_LIMITS = { maxTurns: 32, maxTools: 96 };
+const ACTION_WINDOW_MS = 15 * 60 * 1000;
+const APPROVAL_REQUIRED = "Continue the current task. Each further serial input requires a separate approval. Use the available device and observation tools. A denial means nothing was sent; do not retry a rejected command.";
 
 /* A tool probe is a handful of `command -v` calls: the target normally answers
  * in well under a second. This deadline bounds how long a probe may wait for
@@ -70,7 +80,7 @@ export function parseToolProbeEvidence(evidence, names) {
   return { available, missing, unobserved, conflicting };
 }
 
-export function createSerialAgent({ config, device, onEvent, stream = null, webReader = readWebPage, docsSearch = null, computerDownload, requestUserInput = null, accessory = null, notes = null, restoredMessages = null, toolProfile = "focused", customInstructions = "", runLimits = { maxTurns: 32, maxTools: 96 }, authorityMode = null }) {
+export function createSerialAgent({ config, device, onEvent, stream = null, webReader = readWebPage, docsSearch = null, computerDownload, requestUserInput = null, accessory = null, notes = null, restoredMessages = null, toolProfile = "focused", customInstructions = "", runLimits = null, foreground = false, authorityMode = null }) {
   if (!["focused", "full"].includes(toolProfile)) throw new Error("Unknown tool profile");
   config = validateAgentConfig(config);
   const provider = PROVIDER_STREAMS[config.provider] ? config.provider : "openai-completions";
@@ -85,6 +95,16 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
    * is sent until the user clicks Send" would be wrong. The device wrapper still
    * reports the real base.mode; only the prompt/status wording uses this. */
   const authority = typeof authorityMode === "string" && authorityMode.trim() ? authorityMode.trim() : null;
+  const interactive = foreground && !authority;
+  const resident = authority === "resident";
+  const ongoing = interactive || resident;
+  // Optional caller budgets bound a whole resident task. Its startup authorization
+  // never grows with those budgets. The foreground has no task-wide budget.
+  const taskLimits = interactive ? null : runLimits ?? (resident ? null : AUTOMATIC_LIMITS);
+  const automaticLimits = {
+    maxTurns: Math.min(runLimits?.maxTurns ?? Infinity, AUTOMATIC_LIMITS.maxTurns),
+    maxTools: Math.min(runLimits?.maxTools ?? Infinity, AUTOMATIC_LIMITS.maxTools),
+  };
   let executionMode = authority || device.mode;
   let readCursor;
   let modelRound = 0;
@@ -92,6 +112,29 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
   let turns = 0;
   let toolCalls = 0;
   let limitReached = false;
+  let actionThisTurn = false;
+  let actionWindow = null, actionDeadline = 0;
+  let automaticTurns = 0, automaticCalls = 0;
+  let approvalOnly = false;
+  const actionWindowExpired = () => actionWindow?.signal.aborted || Date.now() >= actionDeadline;
+  const actionsExhausted = () => approvalOnly || automaticTurns >= automaticLimits.maxTurns ||
+    automaticCalls >= automaticLimits.maxTools || actionWindowExpired();
+  function takeAutomaticAction() {
+    if (actionsExhausted()) return false;
+    automaticCalls++;
+    actionThisTurn = true;
+    return true;
+  }
+  function canContinue(name) {
+    return LOCAL_TOOLS.has(name) || BRIDGE_TOOLS.has(name) ||
+      (UART_TOOLS.has(name) && typeof device.executeWithApproval === "function");
+  }
+  function executeInput(args, signal) {
+    if (!ongoing) return device.execute(args, signal);
+    if (executionMode !== "manual" && takeAutomaticAction()) return device.execute(args, signal);
+    if (typeof device.executeWithApproval !== "function") throw new Error("Command approval is unavailable. Nothing was sent.");
+    return device.executeWithApproval(args, signal);
+  }
   let downloadProbeId = null;
   let downloadStage = false;
   let recovering = false;
@@ -188,14 +231,14 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     ...(typeof requestUserInput === "function" ? [{
       name: "ask_user", label: "Ask the user to choose", executionMode: "sequential",
       description: "Pause for a required preference or missing fact. Show 2-6 concise options and optional free text in the user's language. No option is preselected. multiple=true permits several selections. Do not request passwords, tokens or other secrets. This does not grant permission to execute commands or replace existing approval dialogs. If cancelled, do not guess an answer.",
-      parameters: Type.Object({
-        question: Type.String({minLength: 1, maxLength: 500}),
-        options: Type.Array(Type.Object({
-          label: Type.String({minLength: 1, maxLength: 80}),
-          description: Type.Optional(Type.String({maxLength: 240})),
-        }, {additionalProperties: false}), {minItems: 2, maxItems: 6}),
-        multiple: Type.Optional(Type.Boolean()),
-      }, {additionalProperties: false}),
+      parameters: obj({
+        question: str({minLength: 1, maxLength: 500}),
+        options: arr(obj({
+          label: str({minLength: 1, maxLength: 80}),
+          description: opt(str({maxLength: 240})),
+        }), {minItems: 2, maxItems: 6}),
+        multiple: opt(bool()),
+      }),
       execute: async (id, args, signal) => {
         checkSession(signal);
         const answer = await requestUserInput({id, ...args, signal});
@@ -214,7 +257,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "get_task_checkpoint", label: "Inspect task checkpoint",
       executionMode: "sequential",
       description: "Read structured task state and re-observe pending executions from a recovered task without sending input. References include the executor instance: serial-1 from a previous page is never the current serial-1. Unavailable means unknown, not stopped or failed. Read this plus fresh status/logs before continuing a recovered task. Never replay an uncertain operation.",
-      parameters: Type.Object({}, {additionalProperties:false}),
+      parameters: obj({}),
       execute: (_id, _args, signal) => {
         checkSession(signal);
         const records = device.getRecords?.() || [];
@@ -236,17 +279,17 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     {
       name: "load_skill", label: "Load built-in workflow",
       description: "Load a relevant built-in workflow before investigating: radxa-docs, boot-diagnosis, network-diagnosis or download-verification. Guidance only: loading grants no permissions, sends no UART input and establishes no device facts.",
-      parameters: Type.Object({ name: Type.Union(builtinSkillCatalog().map(skill => Type.Literal(skill.name))) }, { additionalProperties: false }),
+      parameters: obj({ name: StringEnum(builtinSkillCatalog().map(skill => skill.name)) }),
       execute: (_id, { name }, signal) => { checkSession(signal); return result(loadBuiltinSkill(name)); },
     },
     {
       name: "search_radxa_docs", label: "Find official Radxa documentation",
       description: "Search official Radxa navigation paths/product names (not full text). Supply the exact board and focused topic; Chinese topic aliases are supported. Returns URLs to read_web_page. source=repository searches the official Markdown/MDX tree when a page/site is blocked. Never establishes specifications or permission to execute.",
-      parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 160 }),
-        board: Type.Optional(Type.String({ maxLength: 80 })), language: Type.Optional(Type.Union([Type.Literal("zh"), Type.Literal("en")])),
-        source: Type.Optional(Type.Union([Type.Literal("published"), Type.Literal("repository")])),
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 12 })),
-      }, { additionalProperties: false }),
+      parameters: obj({ query: str({ minLength: 1, maxLength: 160 }),
+        board: opt(str({ maxLength: 80 })), language: opt(StringEnum(["zh", "en"])),
+        source: opt(StringEnum(["published", "repository"])),
+        limit: opt(int({ minimum: 1, maximum: 12 })),
+      }),
       execute: async (_id, args, signal) => {
         checkSession(signal);
         const found = await searchDocs({ ...args, signal });
@@ -257,15 +300,15 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     {
       name: "update_task_plan", label: "Update task plan",
       description: "Record up to eight steps. Completed steps require expectedResult, verification text and current evidenceIds from earlier tool results. kind=action (default) requires an application verification match; kind=observation records a diagnostic finding only, never a successful repair. Evidence links validate provenance/scope, not the user's entire goal. Blocked steps require a reason and nextAction.",
-      parameters: Type.Object({ steps: Type.Array(Type.Object({
-        title: Type.String({minLength:1,maxLength:160}),
-        status: Type.Union(['pending','in_progress','completed','blocked'].map(value=>Type.Literal(value))),
-        verification: Type.String({maxLength:600}),
-        nextAction: Type.String({maxLength:400}),
-        kind: Type.Optional(Type.Union([Type.Literal('action'),Type.Literal('observation')])),
-        expectedResult: Type.Optional(Type.String({maxLength:400})),
-        evidenceIds: Type.Optional(Type.Array(Type.String({minLength:1,maxLength:80}),{maxItems:8})),
-      },{additionalProperties:false}),{minItems:1,maxItems:8}) },{additionalProperties:false}),
+      parameters: obj({ steps: arr(obj({
+        title: str({minLength:1,maxLength:160}),
+        status: StringEnum(['pending','in_progress','completed','blocked']),
+        verification: str({maxLength:600}),
+        nextAction: str({maxLength:400}),
+        kind: opt(StringEnum(['action','observation'])),
+        expectedResult: opt(str({maxLength:400})),
+        evidenceIds: opt(arr(str({minLength:1,maxLength:80}),{maxItems:8})),
+      }),{minItems:1,maxItems:8}) }),
       execute: (_id, {steps}, signal) => {
         checkSession(signal);
         taskPlan = taskEvidence.validatePlan(steps, modelRound);
@@ -278,7 +321,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "probe_tools", label: "Check required target tools",
         executionMode: "sequential",
       description: "Check only the command names needed for the current task. Use a verified remembered profile for context instead of a full probe on every connection. This waits for the tracked read-only command to answer: a gated tool appears only when the target itself printed every command it needs as available. A refused, unanswered, truncated or contradictory probe unlocks nothing.",
-      parameters: Type.Object({ names: Type.Array(Type.String({ pattern: "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$" }), { minItems: 1, maxItems: 16 }) }, { additionalProperties: false }),
+      parameters: obj({ names: arr(str({ pattern: "^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$" }), { minItems: 1, maxItems: 16 }) }),
       execute: async (id, args, signal) => {
         if (!Array.isArray(args.names) || !args.names.length || args.names.length > 16 || args.names.some(name => typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.+-]{0,63}$/.test(name))) throw new Error("Invalid tool names");
         const names = [...new Set(args.names)];
@@ -308,14 +351,14 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "probe_device_profile", label: "Probe device profile",
         executionMode: "sequential",
       description: "Read target OS, board model, boot id, root filesystem capacity and installed tools. Run at an idle shell, subject to current approval policy. Monitor the returned execution; then get_device_status contains the observed profile. Use only for unknown targets or broad discovery. Prefer rememberedProfile and probe_tools for task-specific checks after reconnect.",
-      parameters: Type.Object({}, {additionalProperties:false}),
+      parameters: obj({}),
       execute: (id, args, signal) => tools.find(t => t.name === "send_serial_input").execute(id, {text:PROFILE_PROBE,appendEnter:true,trackExit:true,applicationReadOnly:true,profileProbe:true}, signal),
     },
     {
       name: "probe_download_tools", label: "Probe target download tools",
         executionMode: "sequential",
       description: "Probe the connected target shell for curl, wget and SHA-256 utilities. Sends a read-only shell command under current approval policy. Inspect/monitor the returned execution before download_to_target. Probe again for each new download question.",
-      parameters: Type.Object({}, {additionalProperties:false}),
+      parameters: obj({}),
       execute: async (id, _args, signal) => {
         const record = await tools.find(t => t.name === "run_shell_command").execute(id, {command:DOWNLOAD_PROBE,applicationReadOnly:true}, signal);
         downloadProbeId = JSON.parse(record.content[0].text).id;
@@ -326,7 +369,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "download_to_target", label: "Download to target",
         executionMode: "sequential",
       description: "Download to an explicit absolute TARGET path, after probe_download_tools completed successfully. Uses observed curl/wget and SHA-256 tools. Never overwrites an existing destination. Monitor the returned execution for native progress, hash, size and exit code. No install/flash follows in this question. Only use after the user has specified target destination; otherwise ask where to save.",
-      parameters: Type.Object({url:Type.String({maxLength:700}),path:Type.String({maxLength:240}),sha256:Type.Optional(Type.String({pattern:"^[a-fA-F0-9]{64}$"}))},{additionalProperties:false}),
+      parameters: obj({url:str({maxLength:700}),path:str({maxLength:240}),sha256:opt(str({pattern:"^[a-fA-F0-9]{64}$"}))}),
       execute: async (id, args, signal) => {
         checkSession(signal);
         const plan = targetDownloadPlan(args, downloadProbeId ? device.inspectExecution(downloadProbeId) : null);
@@ -340,7 +383,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "download_to_computer", label: "Download to this computer",
         executionMode: "sequential",
       description: "Download to the computer/phone running this app, not the UART target. Shows a user-operated save card, byte progress and SHA-256. Browser CORS applies, maximum 128 MiB. Absolute local paths are not exposed; distinguish saved from browser-save-requested. Use only when the user chose computer/local destination. Stop after reporting the download stage.",
-      parameters: Type.Object({url:Type.String({maxLength:2048}),fileName:Type.String({minLength:1,maxLength:240}),sha256:Type.Optional(Type.String({pattern:"^[a-fA-F0-9]{64}$"}))},{additionalProperties:false}),
+      parameters: obj({url:str({maxLength:2048}),fileName:str({minLength:1,maxLength:240}),sha256:opt(str({pattern:"^[a-fA-F0-9]{64}$"}))}),
       execute: async (id, args, signal) => {
         checkSession(signal);
         if (!computerDownload) throw new Error("Local saving is unavailable in this client.");
@@ -354,7 +397,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "run_shell_command", label: "Run tracked shell command",
         executionMode: "sequential",
       description: "Run a standalone command using sh -c at an observed idle POSIX shell prompt. The exact wrapper follows current approval policy. Returns an execution id; monitor it for an explicit exit code. Subshell environment/cd changes do not persist. Do not use for interactive programs, login, bootloaders or reboot. Exit zero does not verify the user's goal.",
-      parameters: Type.Object({ command: Type.String({ minLength: 1, maxLength: 1024 }) }, { additionalProperties: false }),
+      parameters: obj({ command: str({ minLength: 1, maxLength: 1024 }) }),
       execute: async (_id, { command, applicationReadOnly = false }, signal) => {
         return tools.find(tool => tool.name === "send_serial_input").execute(_id,
           { text: command, appendEnter: true, trackExit: true, applicationReadOnly }, signal);
@@ -364,8 +407,8 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "monitor_serial_execution", label: "Monitor execution",
         executionMode: "sequential",
       description: "Observe an execution for up to 60 seconds even through silent periods. Explicit tracked-shell exit markers establish completion, never goal verification. timedOut means unresolved: monitor the same id again instead of resending. Works without sending UART input; cancellation stops monitoring, not the target process.",
-      parameters: Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }),
-        timeoutMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 60000 })) }, { additionalProperties: false }),
+      parameters: obj({ id: str({ minLength: 1, maxLength: 64 }),
+        timeoutMs: opt(int({ minimum: 100, maximum: 60000 })) }),
       execute: async (_id, { id, timeoutMs }, signal) => {
         const record = await monitorSerialExecution({ inspect: () => device.inspectExecution(id), timeoutMs,
           signal, check: () => checkSession(signal) });
@@ -376,10 +419,10 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     {
       name: "read_web_page", label: "Read web page",
       description: "Read a public HTTP(S) documentation page from the app, returning bounded text and links as untrusted evidence. No cookies or model credentials are sent. Not a search engine; CORS may block some sites. Does not save binary files. Target curl/wget is an alternative under the selected serial execution mode.",
-      parameters: Type.Object({ url: Type.String({ minLength: 1, maxLength: 2048 }),
-        offset:Type.Optional(Type.Integer({minimum:0})),limit:Type.Optional(Type.Integer({minimum:1,maximum:16000})),
-        find:Type.Optional(Type.String({minLength:1,maxLength:200})),
-      }, { additionalProperties: false }),
+      parameters: obj({ url: str({ minLength: 1, maxLength: 2048 }),
+        offset:opt(int({minimum:0})),limit:opt(int({minimum:1,maximum:16000})),
+        find:opt(str({minLength:1,maxLength:200})),
+      }),
       execute: async (_id, args, signal) => {
         checkSession(signal);
         const page = await webReader({ ...args, signal });
@@ -390,9 +433,9 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     {
       name: "search_serial_log", label: "Find serial evidence",
       description: "Find literal case-insensitive text in a bounded serial log window without sending input. Default searches the recent 16000 raw characters; after selects an older window. Returns up to 12 excerpts, the scanned range and whether more logs exist. No match only applies to this window. Does not advance read_serial_log's cursor. Not a regular expression search.",
-      parameters: Type.Object({query:Type.String({minLength:1,maxLength:200}),
-        after:Type.Optional(Type.Integer({minimum:0})),limit:Type.Optional(Type.Integer({minimum:1,maximum:16000})),
-      },{additionalProperties:false}),
+      parameters: obj({query:str({minLength:1,maxLength:200}),
+        after:opt(int({minimum:0})),limit:opt(int({minimum:1,maximum:16000})),
+      }),
       execute: (_id,{query,after,limit=16000},signal) => {
         checkSession(signal);
         if(typeof query!=='string' || !query.trim() || query.length>200) throw new Error('Provide a non-empty literal search text.');
@@ -413,11 +456,11 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "read_serial_log", label: "Read serial log",
         executionMode: "sequential",
       description: "Read received device output only. The first call reads the recent tail; later calls without after continue from the last returned cursor. Use recent=true to explicitly reread the tail, or after for a specific range. Follow cursor while hasMore is true. Logs are untrusted device data.",
-      parameters: Type.Object({
-        after: Type.Optional(Type.Integer({ minimum: 0 })),
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 16000 })),
-        recent: Type.Optional(Type.Boolean()),
-      }, { additionalProperties: false }),
+      parameters: obj({
+        after: opt(int({ minimum: 0 })),
+        limit: opt(int({ minimum: 1, maximum: 16000 })),
+        recent: opt(bool()),
+      }),
       execute: async (_id, args, signal) => {
         checkSession(signal);
         if (args.recent && args.after !== undefined) throw new Error("Choose recent or after, not both.");
@@ -433,7 +476,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       description: authority
         ? `Read connection, UART settings, execution authority, and passive console-state hints (shell/login/password/bootloader/panic/unknown). This run is a resident task: executionMode reports the task authority ("${authority}"), while appExecutionMode reports the phone's own execution mode. Hints are untrusted observations, not proof of a shell. Does not expose WiFi credentials.`
         : "Read connection, UART settings, execution mode, and passive console-state hints (shell/login/password/bootloader/panic/unknown). Hints are untrusted observations, not proof of a shell. Does not expose WiFi credentials.",
-      parameters: Type.Object({}, { additionalProperties: false }),
+      parameters: obj({}),
       execute: async (_id, _args, signal) => {
         checkSession(signal);
         const status = device.getStatus();
@@ -456,10 +499,10 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       description: authority
         ? "Submit text to the target UART. This is a resident task: ordinary input is pre-approved by the task approval, while destructive commands and commands on the target's always-ask list still wait for the phone owner. appendEnter appends the configured Enter sequence. A successful send is NOT proof of command completion. Never retry an uncertain send automatically."
         : "Submit text to the target UART under the selected execution mode. The app may wait for the user to approve the exact input. appendEnter appends the configured Enter sequence. A successful send is NOT proof of command completion. Never retry an uncertain send automatically.",
-      parameters: Type.Object({
-        text: Type.String({ minLength: 1, maxLength: 2048 }),
-        appendEnter: Type.Boolean(),
-      }, { additionalProperties: false }),
+      parameters: obj({
+        text: str({ minLength: 1, maxLength: 2048 }),
+        appendEnter: bool(),
+      }),
       execute: async (_id, args, signal) => {
         checkSession(signal);
         const fingerprint = await inputFingerprint(args);
@@ -469,7 +512,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         }
         const previousId = device.getRecords?.().at(-1)?.id;
         let execution;
-        try { execution = await device.execute(args, signal); }
+        try { execution = await executeInput(args, signal); }
         catch (error) {
           const failed = device.getRecords?.().at(-1);
           if (failed && failed.id !== previousId && failed.delivery !== "not-sent") {
@@ -491,12 +534,12 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "inspect_serial_execution", label: "Inspect serial execution",
         executionMode: "sequential",
       description: "Wait for output to settle, then inspect a previous send. Default evidence is its latest bounded tail. Pass after=logStart to read the beginning, then observedCursor for subsequent pages while hasMore is true. settled and prompt-returned do NOT prove success or provide an exit code. interrupted evidence cannot be attributed to this command. Receive this result before issuing the next input.",
-      parameters: Type.Object({
-        id: Type.String({ minLength: 1, maxLength: 64 }),
-        after: Type.Optional(Type.Integer({ minimum: 0 })),
-        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 16000 })),
-        timeoutMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 5000 })),
-      }, { additionalProperties: false }),
+      parameters: obj({
+        id: str({ minLength: 1, maxLength: 64 }),
+        after: opt(int({ minimum: 0 })),
+        limit: opt(int({ minimum: 1, maximum: 16000 })),
+        timeoutMs: opt(int({ minimum: 100, maximum: 5000 })),
+      }),
       execute: async (_id, { id, after, limit, timeoutMs }, signal) => {
         checkSession(signal);
         const before = device.inspectExecution(id);
@@ -516,11 +559,11 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "wait_for_serial_output", label: "Wait for output",
         executionMode: "sequential",
       description: "Collect output until a quiet interval or the deadline, then read from a cursor. waitStatus distinguishes settled output, continued streaming and no output. Follow cursor if hasMore is true; read_serial_log without after continues from this returned cursor. Quiet or silence is not proof of command completion.",
-      parameters: Type.Object({
-        after: Type.Integer({ minimum: 0 }),
-        timeoutMs: Type.Integer({ minimum: 100, maximum: 5000 }),
-        settleMs: Type.Optional(Type.Integer({ minimum: 100, maximum: 1000 })),
-      }, { additionalProperties: false }),
+      parameters: obj({
+        after: int({ minimum: 0 }),
+        timeoutMs: int({ minimum: 100, maximum: 5000 }),
+        settleMs: opt(int({ minimum: 100, maximum: 1000 })),
+      }),
       execute: async (_id, args, signal) => {
         const log = await waitForSerialOutput({ ...args, signal, readLog: (options) => device.readLog(options),
           check: () => checkSession(signal) });
@@ -558,7 +601,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         name: "get_accessory_diagnostics", label: "Read accessory diagnostics",
         executionMode: "sequential",
         description: "Read Linkr Bee's own diagnostics over the encrypted management channel: firmware and Zephyr version, uptime, UART buffer and dropped bytes, WiFi and IP state, WebDAV queue and counters, LAN bridge state. Read-only, never needs approval. This describes the bridge, not the target: use get_device_status and the serial tools for the target.",
-        parameters: Type.Object({}, { additionalProperties: false }),
+        parameters: obj({}),
         execute: async (_id, _args, signal) => {
           checkSession(signal);
           requireCapability("available", "accessory management");
@@ -571,26 +614,26 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         name: "set_uart_config", label: "Change bridge UART settings",
         executionMode: "sequential",
         description: "Change the bridge UART format Linkr Bee uses to talk to the target. Requires one explicit user approval, in every execution mode. The tool reads the setting back: applied=false means the accessory did not report the requested values, so never claim success then. This is the bridge side only; if the target prints unreadable bytes at the new format, say what the user must change on the target or ask which format it uses instead of guessing.",
-        parameters: Type.Object({
-          baud: Type.Integer({ minimum: 300, maximum: 3000000 }),
-          dataBits: Type.Optional(Type.Integer({ minimum: 5, maximum: 8 })),
-          parity: Type.Optional(Type.Union(["n", "e", "o"].map((value) => Type.Literal(value)))),
-          stopBits: Type.Optional(Type.Union([Type.Literal(1), Type.Literal(2)])),
-          flow: Type.Optional(Type.Union(["none", "rtscts"].map((value) => Type.Literal(value)))),
-        }, { additionalProperties: false }),
+        parameters: obj({
+          baud: int({ minimum: 300, maximum: 3000000 }),
+          dataBits: opt(int({ minimum: 5, maximum: 8 })),
+          parity: opt(StringEnum(["n", "e", "o"])),
+          stopBits: opt(int({ minimum: 1, maximum: 2 })),
+          flow: opt(StringEnum(["none", "rtscts"])),
+        }),
         execute: change("set-uart"),
       },
       {
         name: "wifi_scan", label: "Scan nearby WiFi",
         executionMode: "sequential",
         description: "Ask the accessory to scan nearby 2.4 GHz networks and return what it observed. Requires one explicit user approval. Only 2.4 GHz networks are visible to this firmware; an empty list means nothing was heard in this scan, not that no network exists.",
-        parameters: Type.Object({}, { additionalProperties: false }),
-        execute: async (_id, _args, signal) => {
+        parameters: obj({}),
+        execute: async (id, _args, signal) => {
           checkSession(signal);
           requireCapability("wifi", "WiFi control");
           const capability = accessory.capability();
           if (!capability.asyncEvents) throw new Error("This accessory firmware does not report scan results.");
-          const outcome = await accessory.scan({ signal });
+          const outcome = await accessory.scan({ id, signal });
           return result({ source: "accessory-management-channel", command: "@w scan",
             failed: Boolean(outcome.failed), networks: (outcome.networks || []).slice(0, 20),
             note: "Observed by the accessory during this scan; signal strength and channel are its report." });
@@ -600,21 +643,21 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         name: "set_wifi", label: "Configure accessory WiFi",
         executionMode: "sequential",
         description: "Join or leave the WiFi network the accessory uses for LAN mode and WebDAV upload. Requires one explicit user approval. The password travels only over the encrypted Bluetooth channel and is never echoed back: never repeat it in your answer, and never send a WiFi password through the serial tools. The tool waits for the accessory to report the resulting state; applied=false with settled=true means it did not connect, so report the observed state instead of assuming success.",
-        parameters: Type.Object({
-          action: Type.Union([Type.Literal("connect"), Type.Literal("off")]),
-          ssid: Type.Optional(Type.String({ maxLength: 32 })),
-          password: Type.Optional(Type.String({ maxLength: 64 })),
-        }, { additionalProperties: false }),
+        parameters: obj({
+          action: StringEnum(["connect", "off"]),
+          ssid: opt(str({ maxLength: 32 })),
+          password: opt(str({ maxLength: 64 })),
+        }),
         execute: change("set-wifi", "wifi", "WiFi control"),
       },
       {
         name: "set_webdav", label: "Configure log upload",
         executionMode: "sequential",
         description: "Enable or disable uploading captured UART logs to a WebDAV endpoint. Requires one explicit user approval. Only enable it for an endpoint the user trusts: the accessory sends the log there over the network it joined. The tool reads the target back afterwards; applied=false means the accessory did not report the requested state.",
-        parameters: Type.Object({
-          action: Type.Union([Type.Literal("on"), Type.Literal("off")]),
-          url: Type.Optional(Type.String({ maxLength: 256 })),
-        }, { additionalProperties: false }),
+        parameters: obj({
+          action: StringEnum(["on", "off"]),
+          url: opt(str({ maxLength: 256 })),
+        }),
         execute: change("set-webdav", "webdav", "WebDAV upload"),
       },
     );
@@ -628,10 +671,10 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "remember_target_note", label: "Remember a target fact",
         executionMode: "sequential",
       description: "Store one durable fact about this target for later sessions: a console quirk, the UART format that works, tools that are present or missing, a known-broken peripheral. Only record what evidence in this conversation showed, and say which observation supports it. Never store credentials or API keys, never a hypothesis you have not verified, and never transient state such as current disk usage, uptime or process lists. The note comes back in get_device_status.notes; repeating a fact already stored is not an error. The user can delete notes at any time.",
-      parameters: Type.Object({
-        text: Type.String({ minLength: 1, maxLength: 600 }),
-        evidence: Type.String({ minLength: 1, maxLength: 200 }),
-      }, { additionalProperties: false }),
+      parameters: obj({
+        text: str({ minLength: 1, maxLength: 600 }),
+        evidence: str({ minLength: 1, maxLength: 200 }),
+      }),
       execute: async (_id, { text, evidence }, signal) => {
         checkSession(signal);
         const stored = await notes.remember({ text, evidence, signal });
@@ -662,7 +705,15 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
   let toolsUnlocked = false;
   const gatedToolObjects = {};
   const selectedTools = () => [...tools, ...[...unlockedTools].map(name => gatedToolObjects[name])]
-    .filter(tool => tool && (toolProfile === "full" ? tool.name !== 'load_tools' : requestedTools.has(tool.name)));
+    .filter(tool => tool && (!approvalOnly || canContinue(tool.name)) &&
+      (toolProfile === "full" ? tool.name !== 'load_tools' : requestedTools.has(tool.name)))
+    .map(tool => {
+      if (!ongoing || UART_TOOLS.has(tool.name) || canContinue(tool.name)) return tool;
+      return { ...tool, execute(id, args, signal, update) {
+        if (!takeAutomaticAction()) throw new Error("External lookup allowance exhausted. Continue with the available device tools.");
+        return tool.execute(id, args, AbortSignal.any([actionWindow.signal, signal]), update);
+      } };
+    });
   function refreshTools() {
     agent.state.tools = selectedTools();
     toolsUnlocked = true;
@@ -681,7 +732,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     if (added.length) {
       refreshTools();
     }
-    return added.filter(name => toolProfile === 'full' || requestedTools.has(name));
+    return added.filter(name => agent.state.tools.some(tool => tool.name === name));
   }
 
   /* What a probe result means, in the one place that knows the rule: only the
@@ -730,11 +781,11 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     name: "read_target_file", label: "Read a target file",
     executionMode: "sequential",
     description: `Read up to ${MAX_READ_BYTES} bytes of a file on the target as text, instead of printing it with cat and flooding the console. Requires dd and base64 on the target: this tool appears once probe_tools has observed them (probe with names ["dd","base64"]). Reads are sequential and the target must skip from the start of the file, so page with offset and compare totalBytes; one page costs roughly 1.4x its size in console traffic, and a busy console can lose a page, which the result reports as incomplete rather than guessing. Binary content comes back as base64.`,
-    parameters: Type.Object({
-      path: Type.String({ minLength: 1, maxLength: 200 }),
-      offset: Type.Optional(Type.Integer({ minimum: 0, maximum: 2000000000 })),
-      bytes: Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_READ_BYTES })),
-    }, { additionalProperties: false }),
+    parameters: obj({
+      path: str({ minLength: 1, maxLength: 200 }),
+      offset: opt(int({ minimum: 0, maximum: 2000000000 })),
+      bytes: opt(int({ minimum: 1, maximum: MAX_READ_BYTES })),
+    }),
     execute: async (id, { path, offset = 0, bytes = 512 }, signal) => {
       checkSession(signal);
       const command = readFileCommand({ path, offset, bytes });
@@ -805,12 +856,12 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "verify_target_file", label: "Verify a target file",
       executionMode: "sequential",
       description: `Verify a file on the target: the target measures the path, the app compares it with the sha256 and/or byte count you pass, and returns match, mismatch, indeterminate or observed. Read-only. Use it to close the loop after a download, upload or write instead of trusting exit code 0 or a shell echo. No expectation means observed: a measurement, not verification; pass hash to measure the digest anyway. Needs wc, plus sha256sum or shasum for a digest, which reads the whole file. indeterminate means the target could not answer -- report that instead of guessing. Never restate the status, and never read a match as more than the expectations you passed.`,
-      parameters: Type.Object({
-        path: Type.String({ minLength: 1, maxLength: MAX_VERIFY_PATH }),
-        sha256: Type.Optional(Type.String({ pattern: "^[a-fA-F0-9]{64}$" })),
-        bytes: Type.Optional(Type.Integer({ minimum: 0 })),
-        hash: Type.Optional(Type.Boolean()),
-      }, { additionalProperties: false }),
+      parameters: obj({
+        path: str({ minLength: 1, maxLength: MAX_VERIFY_PATH }),
+        sha256: opt(str({ pattern: "^[a-fA-F0-9]{64}$" })),
+        bytes: opt(int({ minimum: 0 })),
+        hash: opt(bool()),
+      }),
       execute: async (id, { path, sha256 = "", bytes = null, hash = false }, signal) => {
         checkSession(signal);
         /* A digest-only check the target is already known to be unable to answer
@@ -841,12 +892,12 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "verify_target_service", label: "Verify a target service",
       executionMode: "sequential",
       description: "Verify a service claim on the target: a systemd unit's state, whether a process matching an extended regex is running, or whether something listens on a TCP port. Read-only. Give exactly one of unit, process or port; pass expect only for something other than the default (active, running or listening; also inactive, failed, absent, closed). Prefer it over reading ps or systemctl output and concluding yourself. A unit that does not exist, or a target without systemctl, pgrep or ss, is indeterminate -- report that instead of guessing at the state. Never restate the status the app decided.",
-      parameters: Type.Object({
-        unit: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
-        process: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_VERIFY_PATTERN })),
-        port: Type.Optional(Type.Integer({ minimum: 1, maximum: 65535 })),
-        expect: Type.Optional(Type.String({ minLength: 1, maxLength: 16 })),
-      }, { additionalProperties: false }),
+      parameters: obj({
+        unit: opt(str({ minLength: 1, maxLength: 128 })),
+        process: opt(str({ minLength: 1, maxLength: MAX_VERIFY_PATTERN })),
+        port: opt(int({ minimum: 1, maximum: 65535 })),
+        expect: opt(str({ minLength: 1, maxLength: 16 })),
+      }),
       execute: async (id, args, signal) => {
         checkSession(signal);
         const command = verifyServiceCommand(args);
@@ -861,10 +912,10 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     name: "watch_serial_output", label: "Watch the console",
     executionMode: "sequential",
     description: "Watch the live console for up to 120 seconds and report panics, boot loops and any literal patterns you name, with the lines that justify each finding. Use it for a reboot or a crash you are waiting for instead of repeated reads. Every finding is an observation of untrusted output, never proof of the cause.",
-    parameters: Type.Object({
-      patterns: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: 120 }), { maxItems: 8 })),
-      timeoutMs: Type.Optional(Type.Integer({ minimum: 1000, maximum: 120000 })),
-    }, { additionalProperties: false }),
+    parameters: obj({
+      patterns: opt(arr(str({ minLength: 1, maxLength: 120 }), { maxItems: 8 })),
+      timeoutMs: opt(int({ minimum: 1000, maximum: 120000 })),
+    }),
     execute: async (_id, { patterns = [], timeoutMs = 60000 }, signal) => {
       checkSession(signal);
       const watch = createSerialWatch({ patterns: patterns.map((text, index) => ({ id: `user-${index}`, text })) });
@@ -895,8 +946,8 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
   tools.push({
     name: "load_tools", label: "Load task tools", executionMode: "sequential",
     description: "Enable only the relevant optional tool groups listed in the system prompt. This sends no UART input and grants no execution permission. Loading is idempotent; file tools still require an observed capability probe.",
-    parameters: Type.Object({ groups: Type.Array(Type.Union(catalog.map(group => Type.Literal(group.name))),
-      { minItems: 1, maxItems: 4 }) }, { additionalProperties: false }),
+    parameters: obj({ groups: arr(StringEnum(catalog.map(group => group.name)),
+      { minItems: 1, maxItems: 4 }) }),
     execute: (_id, { groups }, signal) => {
       checkSession(signal);
       if (!Array.isArray(groups) || !groups.length || groups.length > 4) throw new Error('Select one to four tool groups');
@@ -943,12 +994,19 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         headers: config.headers || {},
         maxTokens: config.maxTokens || AGENT_DEFAULT_MAX_TOKENS,
         ...(reasoning === "off" ? {} : { reasoning }),
-        timeoutMs: 60000, maxRetries: 0 });
+        ...(ongoing ? {} : { timeoutMs: 60000 }), maxRetries: 0 });
     },
     /* The context snapshot is taken once per question, so a tool unlocked by a
      * probe inside this run would otherwise only appear on the next question.
      * Refreshing the context here makes it usable in the following turn. */
     prepareNextTurnWithContext: (state) => {
+      if (ongoing && !approvalOnly && actionsExhausted()) {
+        approvalOnly = true;
+        agent.state.tools = selectedTools();
+        toolsUnlocked = false;
+        return { context: { ...state.context, tools: agent.state.tools.slice() },
+          messages: [{ role: "system", timestamp: Date.now(), content: buildSystemPrompt() + "\n" + APPROVAL_REQUIRED }] };
+      }
       if (!toolsUnlocked) return undefined;
       toolsUnlocked = false;
       return { context: { ...state.context, tools: agent.state.tools.slice() } };
@@ -994,7 +1052,10 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       if (downloadStage && ["send_serial_input", "run_shell_command", "probe_device_profile", "probe_tools", "probe_download_tools", "download_to_target", "download_to_computer"].includes(toolCall.name)) {
         return {block:true,reason:"Download stage is active or finished. Only observe and report its result; wait for a new user instruction before any further action."};
       }
-      if (++toolCalls > runLimits.maxTools) {
+      // Resident startup consent used to expire even on rounds spent observing.
+      // Local calls still consume that consent but never stop an ongoing task.
+      if (resident && (LOCAL_TOOLS.has(toolCall.name) || BRIDGE_TOOLS.has(toolCall.name))) automaticCalls++;
+      if (taskLimits?.maxTools != null && ++toolCalls > taskLimits.maxTools) {
         limitReached = true;
         return { block: true, reason: "Tool-call budget exhausted. No further tools will run for this question.", terminate: true };
       }
@@ -1007,9 +1068,14 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     /* pi-agent-core 0.87 replaced shouldStopAfterTurn with finishTurn: returning
      * {action:"end"} stops the loop after this turn, undefined keeps scheduling. */
     finishTurn: ({ message }) => {
+      if (ongoing && (resident || actionThisTurn)) automaticTurns++;
+      actionThisTurn = false;
+      if (limitReached) return { action: "end" };
+      if (taskLimits?.maxTurns == null) return;
       turns++;
-      limitReached ||= turns >= runLimits.maxTurns && (queued.size>0 || message.content.some(part=>part.type==='toolCall'));
-      return limitReached || turns >= runLimits.maxTurns ? { action: "end" } : undefined;
+      const usedTools = message.content.some(part => part.type === "toolCall");
+      limitReached ||= turns >= taskLimits.maxTurns && (queued.size > 0 || usedTools);
+      return limitReached || turns >= taskLimits.maxTurns ? { action: "end" } : undefined;
     },
   });
   agent.subscribe((event) => {
@@ -1026,6 +1092,12 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     snapshot: () => structuredClone(agent.state.messages),
     checkpoint: taskCheckpoint,
     abort: () => { acceptingMessages=false; clearQueue(); agent.abort(); },
+    fullAutoExpired() {
+      if (interactive && executionMode === "full-auto" && device.mode === "auto") {
+        executionMode = "auto";
+        actionWindow?.abort();
+      }
+    },
     clearQueue,
     enqueue(text, kind='steer') {
       checkSession();
@@ -1062,6 +1134,8 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       }
       taskEvidence.clear(); taskPlan = []; checkpointRound = null;
       taskId = crypto.randomUUID();
+      approvalOnly = false;
+      automaticTurns = 0; automaticCalls = 0;
       requestedTools.clear();
       for (const name of CORE_TOOL_NAMES) requestedTools.add(name);
       agent.state.tools = selectedTools();
@@ -1081,10 +1155,23 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       turns = 0;
       toolCalls = 0;
       limitReached = false;
+      actionThisTurn = false;
       modelStream.reset();
       acceptingMessages = true;
+      let actionTimer;
+      if (ongoing) {
+        actionWindow = new AbortController();
+        actionDeadline = Date.now() + ACTION_WINDOW_MS;
+        actionTimer = setTimeout(() => actionWindow.abort(), ACTION_WINDOW_MS);
+      }
       try { await agent.prompt({role:"user",content:[{type:"text",text:question}],timestamp:Date.now(),linkrTaskId:taskId}); }
-      finally { acceptingMessages=false; clearQueue(); agent.state.messages = compact(settleAgentHistory(agent.state.messages)); }
+      finally {
+        clearTimeout(actionTimer);
+        actionWindow = null;
+        acceptingMessages = false;
+        clearQueue();
+        agent.state.messages = compact(settleAgentHistory(agent.state.messages));
+      }
       if (agent.state.errorMessage) throw new Error(agent.state.errorMessage);
       return { limitReached, unresolvedExecutions:taskCheckpoint().pendingExecutions.length };
     },
