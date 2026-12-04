@@ -495,7 +495,7 @@ test("returning from another app preserves an idle diagnostic conversation", asy
   expect(JSON.stringify(continued.messages)).toContain("suspected fault");
 });
 
-for (const action of ["stop", "background", "timeout", "exit"]) {
+for (const action of ["stop", "background", "stop after 15 minutes", "exit"]) {
   test(`${action} retains completed context and cancelled input history for the next question`, async ({ page }) => {
     let continued;
     await mockModel(page, (request, count) => {
@@ -506,13 +506,18 @@ for (const action of ["stop", "background", "timeout", "exit"]) {
     });
     await ask(page, "Remember the eMMC boot failure");
     await expect(page.locator("#agentAsk")).toBeEnabled();
-    if (action === "timeout") await page.clock.install();
+    if (action === "stop after 15 minutes") await page.clock.install();
     await ask(page, "Propose a restart");
     const approve = page.locator("#agentMessages .agent-actions .btn-primary");
     await expect(approve).toBeVisible();
-    if (action === "stop") await page.locator("#agentStop").tap();
+    if (action === "stop after 15 minutes") {
+      await page.clock.fastForward(900001);
+      await expect(approve).toBeEnabled();
+      await expect(page.locator("#agentStop")).toBeVisible();
+      expect(await page.evaluate(() => window.sent)).toEqual([]);
+    }
+    if (action === "stop" || action === "stop after 15 minutes") await page.locator("#agentStop").tap();
     if (action === "exit") await page.locator("#agentClose").tap();
-    if (action === "timeout") await page.clock.fastForward(900001);
     if (action === "background") await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"));

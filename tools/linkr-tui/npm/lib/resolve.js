@@ -70,7 +70,10 @@ function cachePath(version, target, { env = process.env, platform = process.plat
 function releaseBase(version, env = process.env) {
   if (env.BEE_CLI_BASE_URL) return env.BEE_CLI_BASE_URL.replace(/\/+$/, '')
   const repo = env.BEE_CLI_REPO || 'radxa/linkr-bee'
-  return `https://github.com/${repo}/releases/download/linkr-tui-v${version}`
+  const [major, minor] = version.split('.').map(Number)
+  // From 1.2.0 the project release carries the standalone CLI binaries too.
+  const prefix = major > 1 || (major === 1 && minor >= 2) ? 'v' : 'linkr-tui-v'
+  return `https://github.com/${repo}/releases/download/${prefix}${version}`
 }
 
 /**
