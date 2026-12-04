@@ -54,7 +54,7 @@ mkdir -p "$stage"
 # suite and architecture, without changing the host's sources or package state.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/lists/partial" "$work/packages"
+mkdir -p "$work/lists/partial" "$work/packages/partial"
 printf 'deb [arch=%s signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg] %s noble main\n' \
   "$arch" "$base" > "$work/sources.list"
 
@@ -69,10 +69,16 @@ target_apt() {
 target_apt update >&2
 (
   cd "$work/packages"
-  target_apt download "libdbus-1-dev:$arch" "libdbus-1-3:$arch" \
-    "libsystemd-dev:$arch" "libsystemd0:$arch" >&2
+  target_apt download "libdbus-1-dev:$arch" "libsystemd-dev:$arch" >&2
 )
+# Resolve transitive runtime libraries as well. The ARM linkers check the
+# crypto, capability and compression symbols used by libsystemd itself.
+target_apt -o Debug::NoLocking=1 -o "Dir::Cache::archives=$work/packages" \
+  --yes --download-only --no-install-recommends install \
+  "libdbus-1-3:$arch" "libsystemd0:$arch" >&2
 for deb in "$work/packages/"*.deb; do
+  # Use the compiler sysroot's C and GCC runtimes for the actual link.
+  case "${deb##*/}" in libc6_*|libgcc-s1_*) continue ;; esac
   dpkg-deb -x "$deb" "$stage"
 done
 
@@ -85,7 +91,7 @@ sed -i -E "s#^(prefix|exec_prefix|libdir|includedir)=/usr#\1=$stage/usr#" \
 # The env, in GITHUB_ENV's shape: one `NAME=value` per line.
 echo "PKG_CONFIG_ALLOW_CROSS=1"
 echo "PKG_CONFIG_LIBDIR=$pc"
-flags="-C link-arg=-Wl,-rpath-link,$stage/usr/lib/$multiarch"
+flags="-C link-arg=-Wl,-rpath-link,$stage/usr/lib/$multiarch:$stage/lib/$multiarch"
 if [ "$arch" = i386 ]; then
   flags="$flags -C link-arg=-Wl,--allow-shlib-undefined"
 fi
