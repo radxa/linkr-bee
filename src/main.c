@@ -44,6 +44,7 @@
 #include "wifi.h"
 #include "uart_autobaud.h"
 #include "uart_bulk_tx.h"
+#include "uart_cfg_store.h"
 #include "ws_bridge.h"
 #include "watchdog.h"
 #include "linkr_aux.h"
@@ -1716,7 +1717,8 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 		// replaced by "response too large". `@linkr aux` carries the board
 		// half, so both fit.
 		(void)send_control_response(conn,
-					     "OK cmds: @linkr bonds?|@linkr bonds name <label>|@linkr bonds names?|@linkr bonds label <type>/<address> [<hex>|clear]|@linkr bonds remove <type>/<address> @c?|@c claim|@c release|@c yield <peer> @i? @u?|@u=baud,data,par,stop,flow "
+					     "OK cmds: @linkr bonds?|@linkr bonds name <label>|@linkr bonds names?|@linkr bonds label <type>/<address> [<hex>|clear]|@linkr bonds remove <type>/<address> @c?|@c claim|@c release|@c yield <peer> @i? "
+					    "@u?|@u=baud,data,par,stop,flow|@u default "
 #if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_BLE_NAME_FROM_MAC)
 					    "@n?|@n=<name>|@n default "
 #endif
@@ -1874,6 +1876,45 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 		(void)uart_status_response(conn, "OK");
 		return true;
 	}
+	if (!strcmp(body, "uart default") || !strcmp(body, "u default") ||
+	    !strcmp(body, "uart reset") || !strcmp(body, "u reset")) {
+		/* Back to the board's compile-time line settings, and forget the
+		 * one a host saved, so the next boot does not undo this. Like
+		 * the BLE-name reset, the RAM/port state is put back if the
+		 * record cannot be deleted: the answer must describe what the
+		 * next boot will actually do. */
+		const struct uart_config defaults = {
+			.baudrate = CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE,
+			.parity = DEFAULT_UART_PARITY,
+			.stop_bits = DEFAULT_UART_STOP_BITS,
+			.data_bits = DEFAULT_UART_DATA_BITS,
+			.flow_ctrl = DEFAULT_UART_FLOW_CONTROL,
+		};
+		struct uart_config previous;
+
+		k_mutex_lock(&uart_config_lock, K_FOREVER);
+		previous = active_uart_config;
+		k_mutex_unlock(&uart_config_lock);
+
+		err = apply_uart_config(&defaults);
+		if (err) {
+			(void)send_control_response(conn,
+						    "ERR uart_configure=%d\r\n",
+						    err);
+			return true;
+		}
+#if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG)
+		err = linkr_uart_cfg_clear();
+		if (err) {
+			(void)apply_uart_config(&previous);
+			(void)send_control_response(conn,
+						    "ERR uart_store=%d\r\n", err);
+			return true;
+		}
+#endif
+		(void)uart_status_response(conn, "OK");
+		return true;
+	}
 	if (!strncmp(body, "uart=", 5) || !strncmp(body, "u=", 2)) {
 		char *value = (body[0] == 'u' && body[1] == '=') ?
 				      body + 2 : body + 5;
@@ -1897,6 +1938,16 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 						    err);
 			return true;
 		}
+
+#if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG)
+		/* Only a configuration the port accepted is worth keeping. A
+		 * storage failure must not fail the command: the change is live
+		 * either way, it just will not survive a reboot. */
+		err = linkr_uart_cfg_store(&cfg);
+		if (err) {
+			LOG_WRN("UART config not saved: %d", err);
+		}
+#endif
 
 		(void)uart_status_response(conn, "OK");
 		return true;
@@ -2670,6 +2721,35 @@ int main(void)
 	if (err) {
 		LOG_ERR("Settings load failed: %d", err);
 		return err;
+	}
+#endif
+
+#if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG)
+	/*
+	 * The port was opened with the board default before the settings area
+	 * was ready, because it has to be programmed before anything reads
+	 * it. Now that the store answers, put back the line settings the last
+	 * host applied. Nothing has drained the ring yet: every bridge thread
+	 * waits on bridge_start_sem.
+	 */
+	{
+		struct uart_config saved;
+
+		err = linkr_uart_cfg_restore(&saved);
+		if (err == 0) {
+			if (apply_uart_config(&saved) == 0) {
+				LOG_INF("UART restored: %u,%u,%u,%u,%u",
+					saved.baudrate, saved.data_bits,
+					saved.parity, saved.stop_bits,
+					saved.flow_ctrl);
+			} else {
+				LOG_WRN("Saved UART config rejected; keeping "
+					"the board default %u",
+					CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE);
+			}
+		} else if (err != 1) {
+			LOG_WRN("Saved UART config unreadable: %d", err);
+		}
 	}
 #endif
 

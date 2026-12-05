@@ -361,10 +361,12 @@ ESP32-C3 Super Mini overlay 目前只接了 RX/TX，因此该板保持流控为 
 @u=115200,8,n,1,n
 @u=1500000,8,n,1,n
 @u=115200,7,e,1,n
+@u default
 @h
 ```
 
-长形式也可用：`@linkr uart?`、`@linkr uart=115200,8,n,1,none`、`@linkr help`。
+长形式也可用：`@linkr uart?`、`@linkr uart=115200,8,n,1,none`、
+`@linkr uart default`、`@linkr help`。
 
 响应通过独立的 Management Response indication 回传，并携带相同 request ID：
 
@@ -372,6 +374,21 @@ ESP32-C3 Super Mini overlay 目前只接了 RX/TX，因此该板保持流控为 
 OK uart=115200,8,N,1,none
 ERR format: @u=115200,8,n,1,n
 ```
+
+#### 跨重启保留串口设置
+
+`CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG` 会把主机通过 `@u=` 应用的设置写进
+settings 分区，并在开机、任何桥接线程读接收环之前恢复。这是**安装现场**的属性，
+不是发布版本的属性：正式板关闭该选项、始终使用编译期默认值，只有 WROOM 开发板在
+板级配置（`boards/esp32_devkitc_esp32_procpu.conf`）里打开。控制台跑 1500000 的
+台架因此断电重启后不会退回默认速率、再刷一屏乱码。
+
+- `@u default` 恢复编译期默认值并删除保存的记录。
+- 恢复出厂会擦除整个 settings 分区，保存的记录一并清除。
+- 记录被截断、版本不符，或速率超出 `@u=` 接受范围时按“没有记录”处理，使用板级
+  默认值；记录能解码但 `uart_configure()` 拒绝时，同样回退到默认值。
+- 管理服务走 BLE，保存的值不会把主机挡在门外：`@u=` 和 `@u default` 始终可用。
+
 
 ### 按需自动波特率（ESP32-WROOM）
 
@@ -622,6 +639,7 @@ UTF-8 会被拒绝。当前固件的名称只用于显示：主机必须按 Mana
 |--------|--------|------|
 | `@u?` | `@linkr uart?` | 查询 UART 设置 |
 | `@u=baud,data,parity,stop,flow` | `@linkr uart=...` | 设置 UART 模式 |
+| `@u default` | `@linkr uart default` | 恢复编译期模式并删除保存值 |
 
 ### 自动波特率命令（ESP32-WROOM）
 

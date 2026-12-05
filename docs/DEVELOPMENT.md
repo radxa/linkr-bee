@@ -489,11 +489,13 @@ accepts these UART configuration payloads:
 @u=115200,8,n,1,n
 @u=1500000,8,n,1,n
 @u=115200,7,e,1,n
+@u default
 @h
 ```
 
 The longer forms are also accepted:
-`@linkr uart?`, `@linkr uart=115200,8,n,1,none`, and `@linkr help`.
+`@linkr uart?`, `@linkr uart=115200,8,n,1,none`, `@linkr uart default`, and
+`@linkr help`.
 
 Responses are returned on the separate Management Response indication with the
 same request ID, for example:
@@ -502,6 +504,26 @@ same request ID, for example:
 OK uart=115200,8,N,1,none
 ERR format: @u=115200,8,n,1,n
 ```
+
+#### Remembering the line settings across reboots
+
+`CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG` stores the settings a host applied
+with `@u=` in the settings partition and restores them at boot, before any
+bridge thread drains the receive ring. It is a property of the installation,
+not of the release: the official boards keep it off and stay on the compile-time
+default, and only the WROOM development board turns it on in its board conf
+(`boards/esp32_devkitc_esp32_procpu.conf`). A bench whose console runs at
+1500000 therefore survives a power cycle instead of printing garbage until
+someone sets the rate again.
+
+- `@u default` applies the compile-time default and deletes the saved record.
+- A factory reset erases the settings partition, so it clears this too.
+- A record that is truncated, of another version, or outside the rates `@u=`
+  accepts is ignored, and the board default is used. If the stored record
+  decodes but `uart_configure()` rejects it, the default is re-applied.
+- The Management Service runs over BLE, so a stored value can never lock a
+  host out of the board: `@u=` and `@u default` still answer.
+
 
 ### On-demand UART autobaud (ESP32-WROOM)
 
@@ -842,6 +864,7 @@ rather than leaving a dead control.
 |------------|-----------|-------------|
 | `@u?` | `@linkr uart?` | Query UART settings |
 | `@u=baud,data,parity,stop,flow` | `@linkr uart=...` | Set UART mode |
+| `@u default` | `@linkr uart default` | Back to the compile-time mode and forget the saved one |
 
 ### Autobaud Commands (ESP32-WROOM)
 

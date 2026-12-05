@@ -181,7 +181,9 @@ preview as a real-device result.
   an SSH PTY; bootloaders and custom consoles may not support the shell resize
   command. Native phone apps keep the remote tty size unchanged when the soft
   keyboard opens or closes; only the local WebView is resized.
-- If output is garbled, check UART framing and ground before changing fonts.
+- If output is garbled, check UART framing and ground before changing fonts. On
+  the WROOM development board the rate a host sets with `@u=` survives a reboot;
+  `@u default` returns to the board's built-in 115200.
 - If output works but input does not, check target RX to Bee TX and the flow-control
   setting. Local echo alone does not prove the target received a byte.
 
