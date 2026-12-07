@@ -18,6 +18,20 @@ function storage() {
 }
 const message = (index) => ({ role: "user", content: [{ type: "text", text: `message ${index}` }], timestamp: index });
 
+test("stored questions retain only submitted text and a settled state", () => {
+  const store = storage();
+  const common = {role: "ask_user", text: "Which log?", options: ["first", "second"]};
+  saveSession(store, "board", {display: [
+    {...common, status: "answered", reply: "x".repeat(SESSION_ENTRY_CHARS + 5)},
+    {...common, status: "skipped", reply: "discarded draft"},
+    {...common, status: "pending", reply: "unsubmitted"},
+  ]});
+  assert.deepEqual(loadSession(store, "board").display, [
+    {role: "ask_user", text: "Which log?", status: "answered", reply: "x".repeat(SESSION_ENTRY_CHARS)},
+    {role: "ask_user", text: "Which log?", status: "skipped"},
+  ]);
+});
+
 test("a session round-trips the display and the model messages", () => {
   const store = storage();
   saveSession(store, "target:abc", {

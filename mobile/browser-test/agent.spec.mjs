@@ -464,7 +464,8 @@ test("mode changes keep completed diagnostic context and use the new policy on t
   await expect(page.locator("#agentMessages")).toContainText("missing root filesystem");
   await expect(page.locator("#agentAsk")).toBeEnabled();
   await chooseMode(page, "manual");
-  await expect(page.locator("#agentMessages")).toContainText("conversation retained");
+  await expect(page.locator("#agentStatus")).toContainText("You can continue this conversation");
+  await expect(page.locator("#agentMessages")).not.toContainText("This run stopped");
   await ask(page, "Continue the same diagnosis");
   await expect(page.locator("#agentMessages")).toContainText("Continuing the root filesystem diagnosis");
   expect(nextRequest.messages.find((message) => message.role === "system").content).toContain("Execution mode: Manual");
@@ -494,7 +495,7 @@ test("returning from another app preserves an idle diagnostic conversation", asy
   expect(JSON.stringify(continued.messages)).toContain("suspected fault");
 });
 
-for (const action of ["stop", "background", "timeout", "exit"]) {
+for (const action of ["stop", "background", "stop after 15 minutes", "exit"]) {
   test(`${action} retains completed context and cancelled input history for the next question`, async ({ page }) => {
     let continued;
     await mockModel(page, (request, count) => {
@@ -505,13 +506,18 @@ for (const action of ["stop", "background", "timeout", "exit"]) {
     });
     await ask(page, "Remember the eMMC boot failure");
     await expect(page.locator("#agentAsk")).toBeEnabled();
-    if (action === "timeout") await page.clock.install();
+    if (action === "stop after 15 minutes") await page.clock.install();
     await ask(page, "Propose a restart");
     const approve = page.locator("#agentMessages .agent-actions .btn-primary");
     await expect(approve).toBeVisible();
-    if (action === "stop") await page.locator("#agentStop").tap();
+    if (action === "stop after 15 minutes") {
+      await page.clock.fastForward(900001);
+      await expect(approve).toBeEnabled();
+      await expect(page.locator("#agentStop")).toBeVisible();
+      expect(await page.evaluate(() => window.sent)).toEqual([]);
+    }
+    if (action === "stop" || action === "stop after 15 minutes") await page.locator("#agentStop").tap();
     if (action === "exit") await page.locator("#agentClose").tap();
-    if (action === "timeout") await page.clock.fastForward(900001);
     if (action === "background") await page.evaluate(() => {
       Object.defineProperty(document, "hidden", { configurable: true, value: true });
       document.dispatchEvent(new Event("visibilitychange"));
@@ -631,6 +637,7 @@ test("a mode change during approval preserves context but never sends the cancel
   await expect(page.locator("#agentMessages .agent-actions .btn-primary")).toBeVisible();
   await chooseMode(page, "full-auto");
   await expect(page.locator("#agentAsk")).toBeEnabled();
+  await expect(page.locator("#agentMessages")).toContainText("This run stopped");
   await ask(page, "Continue analysis only");
   await expect(page.locator("#agentMessages")).toContainText("continuing analysis only");
   expect(JSON.stringify(continued.messages)).toContain("eMMC boot failure");
@@ -913,8 +920,9 @@ test("the assistant opens full height and its toggle brings the split back", asy
   expect(await page.evaluate(() => Array.from({length: window.__test.state.term.buffer.active.length}, (_,i) => window.__test.state.term.buffer.active.getLine(i)?.translateToString()).join("\n"))).toContain("KEEP_THIS_LOG");
 });
 
-test("a tool row and its approval keep the newest step in view", async ({ page }) => {
+test("a tool row and its approval keep the newest step in view", async ({ page }, testInfo) => {
   await chooseMode(page, "manual");
+  await expect(page.locator("#agentMessages .agent-message")).toHaveCount(0);
   // A transcript taller than the pane first, so falling behind is possible at all.
   await mockModel(page, async (_request, count) => {
     if (count === 1) return { text: Array.from({ length: 30 }, (_, index) => `日志段 ${index + 1}：` + "串口输出的一长行内容，用来把对话区撑出滚动条。").join("\n\n") };
@@ -942,6 +950,14 @@ test("a tool row and its approval keep the newest step in view", async ({ page }
   await page.locator("#agentMessages").evaluate((el) => { el.scrollTop = 0; });
   await expect(page.locator("#agentMessages")).toContainText("补充说明 20");
   expect(await page.locator("#agentMessages").evaluate((el) => el.scrollTop)).toBeLessThan(80);
+  const latest = page.locator("#agentJumpLatest");
+  await expect(latest).toBeVisible();
+  await page.screenshot({path: testInfo.outputPath("jump-to-latest.png")});
+  const sentBeforeJump = await page.evaluate(() => window.sent.length);
+  await latest.focus(); await page.keyboard.press("Enter");
+  await expect.poll(gap).toBeLessThan(8);
+  await expect(latest).toBeHidden();
+  expect(await page.evaluate(() => window.sent.length)).toBe(sentBeforeJump);
 });
 
 test("AI keyboard collapses the split terminal and restores it when dismissed", async ({ page }) => {
@@ -1442,6 +1458,22 @@ test('a page reload restores pending references as unknown and blocks resending 
  expect(await page.evaluate(()=>window.replayed)).toEqual([]);
 });
 
+test('a bounded serial search reports evicted history and the match limit separately', async ({page}) => {
+  await page.evaluate(() => {
+    window.__test.agentJournal.capacity = 120;
+    window.__test.handleIncomingBytes(new TextEncoder().encode('match\n'.repeat(40)));
+  });
+  await mockModel(page, (_request, round) => round === 1
+    ? {tool: {name: 'search_serial_log', args: {query: 'match', after: 0}}}
+    : {text: 'Search complete.'});
+  await ask(page, 'Find matches in the serial log');
+  await expect(page.locator('#agentMessages')).toContainText('Search complete.');
+  await page.locator('.agent-activity > summary').click();
+  const row = page.locator('.agent-search_serial_log');
+  await expect(row).toContainText('Some earlier serial logs are no longer in the buffer.');
+  await expect(row).toContainText('More than 12 matches found.');
+});
+
 test('agent locates late documentation and serial errors without UART writes', async ({page})=>{
  await page.route('https://docs.example.org/long',route=>route.fulfill({contentType:'text/plain',headers:{'access-control-allow-origin':'*'},body:'a'.repeat(17000)+'\nRECOVERY: inspect root filesystem'}));
  await page.evaluate(()=>window.__test.handleIncomingBytes(new TextEncoder().encode('\nERROR [disk] unavailable\n')));
@@ -1467,9 +1499,10 @@ for(const width of [390,1280]) test(`running input queues support steering and f
   return {text:count===2?'Applied clarification.':'Follow-up complete.'};
  });
  await ask(page,'Inspect the device');
- await expect(page.locator('#agentQueueControls')).toBeVisible();
- await expect(page.locator('#agentFollowUp')).toBeEnabled();
- await page.locator('#agentQuestion').fill('Summarize afterwards');await page.locator('#agentFollowUp').click();
+ await expect(page.locator('#agentQueueControls')).toBeHidden();
+ await page.locator('#agentQuestion').fill('Summarize afterwards');
+ await expect(page.locator('#agentQueueControls')).toBeVisible();await expect(page.locator('#agentFollowUp')).toBeEnabled();
+ await page.locator('#agentFollowUp').click();await expect(page.locator('#agentQueueActions')).toBeHidden();
  await page.locator('#agentQuestion').fill('Use read-only checks');await page.locator('#agentSteer').click();
  await expect(page.locator('#agentQueue')).toContainText('Summarize afterwards');
  await page.screenshot({path:testInfo.outputPath(`agent-queue-${width}.png`)});

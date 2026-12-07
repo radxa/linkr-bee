@@ -20,12 +20,12 @@ if (args.includes('--scan')) {
   if(config.scenario==='scan-empty') process.exit(0);
   setTimeout(()=>{emit({event:'device',board:true,name:config.scanName||'Linkr Bee Mock'});},250);
 } else if (args.includes('--serve')) {
-  note({mode:'serve',args});
+  note({mode:'serve',args,terminalReplies:process.env.LINKR_TERMINAL_REPLIES});
   if(config.scenario==='serve-fail-once'&&!fs.existsSync(__dirname+'/attempted')){
     fs.writeFileSync(__dirname+'/attempted','1');
     process.exit(1);
   }
-  const ready = () => emit({event:'ready',ops:(config.scenario==='old-cli'||config.scenario==='send-window'||config.scenario==='large-output')?['exec']:config.scenario==='monitor'?['exec','monitor']:['exec','watch','send','resize']});
+  const ready = () => emit({event:'ready',ops:(config.scenario==='old-cli'||config.scenario==='send-window'||config.scenario==='large-output')?['exec']:config.scenario==='monitor'?['exec','monitor']:['exec','watch','send','resize','terminal-replies']});
   if(config.scenario==='slow-start'||config.scenario==='slow-capture')setTimeout(ready,250);else ready();
   readline.createInterface({input:process.stdin}).on('line', line => {
     const request = JSON.parse(line);
@@ -266,6 +266,23 @@ test('idle exec and typing release the link without a panel', async t => {
   assert.equal((await f.state()).session.active, false);
   await f.call('linkr_bee_console', {action:'type',text:'hello'});
   assert.equal((await f.state()).session.active, false);
+});
+
+test('terminal replies are opt-in for each resident console', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.route('/terminal-replies', {on:true})).ok, false);
+  assert.equal((await f.calls()).length, 0);
+  await f.route('/watch', {on:true});
+  assert.equal((await f.state()).session.terminalReplies, false);
+  assert.equal((await f.calls()).find(c => c.mode === 'serve').terminalReplies, '0');
+  assert.equal((await f.route('/terminal-replies', {on:'true'})).ok, false);
+  const enabled = await f.route('/terminal-replies', {on:true});
+  assert.equal(enabled.session.terminalReplies, true);
+  assert.deepEqual((await f.calls()).filter(c => c.op === 'terminal-replies' && c.mode === 'request')
+    .map(c => c.on), [true]);
+  await f.route('/watch', {on:false});
+  await f.route('/watch', {on:true});
+  assert.equal((await f.state()).session.terminalReplies, false);
 });
 
 test('the panel retains its watched link across a tool call', async t => {

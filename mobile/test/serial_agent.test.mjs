@@ -34,10 +34,10 @@ test("model endpoint rejects embedded credentials and ambiguous URLs", () => {
 });
 
 function fakeStream(respond) {
-  return (model, context) => {
+  return (model, context, options) => {
     const stream = createAssistantMessageEventStream();
     queueMicrotask(() => {
-      const content = respond(context);
+      const content = respond(context, options);
       const message = { role: "assistant", api: model.api, provider: model.provider, model: model.id,
         timestamp: Date.now(), content,
         stopReason: content.some((item) => item.type === "toolCall") ? "toolUse" : "stop",
@@ -139,6 +139,138 @@ test("a final answer on the last allowed model turn is a completed diagnosis", a
   });
   assert.equal((await agent.prompt("Inspect target")).limitReached, false);
   assert.equal(turns, 8);
+});
+
+test("foreground observation exceeds 32 replies and 96 local reads without using the action allowance", async () => {
+  let reads = 0, rounds = 0;
+  const agent = makeAgent({ config, foreground: true, getStatus: () => status,
+    readLog: () => ({ text: "evidence", cursor: ++reads }),
+    stream: fakeStream((context, options) => {
+      assert.equal(options.timeoutMs, undefined);
+      if (++rounds <= 33) return Array.from({ length: 3 }, () => call("read_serial_log", {}));
+      assert.ok(getCurrentTools(context.messages).some(tool => tool.name === "run_shell_command"));
+      return [{ type: "text", text: "Observation complete." }];
+    }),
+  });
+  assert.equal((await agent.prompt("Observe the log")).limitReached, false);
+  assert.equal(reads, 99);
+  assert.equal(rounds, 34);
+  assert.equal(agent.snapshot().at(-1).content[0].text, "Observation complete.");
+});
+
+for (const isResident of [false, true]) {
+  test(`${isResident ? "resident" : "foreground"} can complete 97 device commands in a single task`, async t => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+    let round = 0, automatic = 0, approved = 0;
+    const execution = () => ({ id: "serial-" + (automatic + approved), delivery: "sent", observationClosed: true });
+    const device = { mode: "auto", getStatus: () => status, inspectExecution: execution,
+      execute() { automatic++; return execution(); },
+      executeWithApproval() { approved++; return execution(); },
+    };
+    const agent = createSerialAgent({ config, device, foreground: !isResident, authorityMode: isResident ? "resident" : null,
+      stream: fakeStream((context, options) => {
+        assert.equal(options.timeoutMs, undefined);
+        round++;
+        if (round === 100) t.mock.timers.tick(16 * 60000);
+        if (round > 194) return [{type: "text", text: "Completed."}];
+        if (round % 2 === 0) return [call("inspect_serial_execution", { id: execution().id })];
+        assert.ok(getCurrentTools(context.messages).some(tool => tool.name === "send_serial_input"));
+        return [call("send_serial_input", { text: "date", appendEnter: true })];
+      }),
+    });
+    assert.equal((await agent.prompt("Observe the device clock")).limitReached, false);
+    assert.equal(automatic, isResident ? 16 : 32);
+    assert.equal(automatic + approved, 97);
+    assert.equal(round, 195);
+  });
+}
+
+test("a resident caller can still set only a turn or tool budget", async () => {
+  for (const runLimits of [{maxTurns: 2}, {maxTools: 2}]) {
+    let reads = 0;
+    const agent = makeAgent({ config, authorityMode: "resident", runLimits, getStatus: () => status,
+      readLog: () => ({text: "", cursor: ++reads}),
+      stream: fakeStream(() => [call("read_serial_log", {})]),
+    });
+    assert.equal((await agent.prompt("Read logs")).limitReached, true);
+    assert.equal(reads, 2);
+  }
+});
+
+for (const budget of ["tools", "turns"]) {
+  test(`foreground observation continues after the external ${budget} allowance`, async () => {
+    let rounds = 0, fetched = 0, reads = 0;
+    const agent = makeAgent({ config, foreground: true, getStatus: () => status,
+      runLimits: { maxTools: budget === "tools" ? 1 : 8, maxTurns: budget === "turns" ? 1 : 8 },
+      webReader: async () => { fetched++; return { text: "Manual" }; },
+      readLog: () => ({ text: "observed", cursor: ++reads }),
+      stream: fakeStream(context => {
+        rounds++;
+        if (rounds === 1) return Array.from({ length: budget === "tools" ? 2 : 1 },
+          () => call("read_web_page", { url: "https://example.test/manual" }));
+        const names = getCurrentTools(context.messages).map(tool => tool.name);
+        if (rounds === 2) {
+          assert.ok(names.includes("read_serial_log"));
+          assert.ok(!names.includes("send_serial_input"));
+          assert.ok(!names.includes("read_web_page"));
+          return [call("read_web_page", { url: "https://example.test/manual" }), call("read_serial_log", {})];
+        }
+        if (rounds === 4) assert.ok(names.includes("read_web_page"));
+        return [{ type: "text", text: "Finished." }];
+      }),
+    });
+    assert.equal((await agent.prompt("Inspect the manual and the log")).limitReached, false);
+    assert.equal(rounds, 3);
+    assert.equal(fetched, 1);
+    assert.equal(reads, 1);
+    await agent.prompt("New question");
+    assert.equal(rounds, 4);
+  });
+}
+
+test("a pending external operation expires after 15 minutes while the foreground model and logs continue", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  let rounds = 0, modelSignal;
+  const agent = makeAgent({ config, foreground: true, getStatus: () => status, readLog: () => ({ text: "ready" }),
+    webReader: async ({ signal }) => {
+      t.mock.timers.tick(15 * 60 * 1000);
+      assert.equal(modelSignal.aborted, false);
+      signal.throwIfAborted();
+      assert.fail("external operation outlived the deadline");
+    },
+    stream: fakeStream((context, options) => {
+      modelSignal = options.signal;
+      if (++rounds === 1) return [call("read_web_page", { url: "https://example.test/manual" })];
+      if (rounds === 2) {
+        assert.equal(context.messages.findLast(m => m.role === "toolResult").isError, true);
+        assert.ok(!getCurrentTools(context.messages).some(tool => tool.name === "run_shell_command"));
+        return [call("read_serial_log", {})];
+      }
+      assert.match(context.messages.at(-1).content[0].text, /ready/);
+      return [{ type: "text", text: "Read finished." }];
+    }),
+  });
+  assert.equal((await agent.prompt("Review evidence")).limitReached, false);
+  assert.equal(rounds, 3);
+});
+
+test("Full Auto expiry during long thinking revokes actions and allows the foreground answer", async () => {
+  let rounds = 0;
+  const device = { mode: "full-auto", getStatus: () => status, readLog: () => ({ text: "observed" }),
+    execute: () => assert.fail("expired authority wrote to UART") };
+  const agent = createSerialAgent({ config, foreground: true, device, stream: fakeStream(context => {
+    if (++rounds === 1) {
+      device.mode = "auto";
+      agent.fullAutoExpired();
+      return [call("send_serial_input", { text: "date", appendEnter: true }), call("read_serial_log", {})];
+    }
+    assert.ok(!getCurrentTools(context.messages).some(tool => tool.name === "send_serial_input"));
+    assert.match(getCurrentSystemPrompt(context.messages), /Execution mode: Auto/);
+    assert.match(context.messages.findLast(m => m.role === "toolResult").content[0].text, /observed/);
+    return [{ type: "text", text: "Observed." }];
+  }) });
+  assert.equal((await agent.prompt("Review the logs")).limitReached, false);
+  assert.equal(rounds, 2);
 });
 
 test("a mixed tool batch stops at the execution budget before another model request", async () => {

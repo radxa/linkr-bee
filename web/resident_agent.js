@@ -54,8 +54,6 @@ export const RESIDENT_MAX_TASK_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 export const RESIDENT_MAX_REQUEST_CHARS = 12000;
 export const RESIDENT_MAX_CONTEXT_CHARS = 8000;
 export const RESIDENT_MAX_RESULT_CHARS = 30000;
-export const RESIDENT_MAX_TURNS = 64;
-export const RESIDENT_MAX_TOOLS = 200;
 export const RESIDENT_SESSION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 /* One phone approval must outlive a model turn or a slow accessory read-back,
  * but it still has to end: the MCP path uses the same 120-second bound. */
@@ -127,14 +125,13 @@ export function validateResidentTaskArgs(args = {}) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > RESIDENT_MAX_TASK_TIMEOUT_MS) {
     throw new Error(`arguments.timeoutMs must be 0 (no deadline) or an integer up to ${RESIDENT_MAX_TASK_TIMEOUT_MS} ms.`);
   }
-  const maxTurns = args.maxTurns === undefined ? 32 : Number(args.maxTurns);
-  if (!Number.isInteger(maxTurns) || maxTurns < 1 || maxTurns > RESIDENT_MAX_TURNS) {
-    throw new Error(`arguments.maxTurns must be an integer between 1 and ${RESIDENT_MAX_TURNS}.`);
-  }
-  const maxTools = args.maxTools === undefined ? 96 : Number(args.maxTools);
-  if (!Number.isInteger(maxTools) || maxTools < 1 || maxTools > RESIDENT_MAX_TOOLS) {
-    throw new Error(`arguments.maxTools must be an integer between 1 and ${RESIDENT_MAX_TOOLS}.`);
-  }
+  const optionalBudget = key => {
+    if (args[key] === undefined) return undefined;
+    const value = Number(args[key]);
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`arguments.${key} must be a positive safe integer.`);
+    return value;
+  };
+  const maxTurns = optionalBudget("maxTurns"), maxTools = optionalBudget("maxTools");
   return { request, context, sessionId: args.sessionId, newSession: args.newSession === true, maxTurns, maxTools, timeoutMs };
 }
 
@@ -173,10 +170,10 @@ function uartSettings(args = {}) {
 function sensitiveApprovalSummary({ tool, args = {}, zh = false }) {
   switch (tool) {
     case "send_serial_input": {
-      const preview = approvalPreview(args.text);
+      const preview = approvalPreview((args.pendingLine ?? "") + args.text);
       return zh
-        ? `向目标串口发送敏感命令：「${preview}」`
-        : `Send this sensitive command to the target serial console: "${preview}"`;
+        ? `向目标串口发送命令：「${preview}」`
+        : `Send this command to the target serial console: "${preview}"`;
     }
     case "set_uart_config":
       return zh
@@ -244,6 +241,26 @@ function matchesAlwaysAsk(text, getCommandPolicy) {
  * mode: the tool runtime must see what the user selected. */
 function approvedDevice(base, getStatus, requestSensitiveApproval, getCommandPolicy) {
   if (!base) return null;
+  async function execute(args, signal, requireApproval) {
+    const text = typeof args?.text === "string" ? args.text : "";
+    if (!requireApproval && !(text && (isGuardedCommand(text) || matchesAlwaysAsk(text, getCommandPolicy)))) {
+      return base.execute(args, signal, { userApproved: true });
+    }
+    const { sessionId, inputRevision, inputPending } = getStatus();
+    const pendingLine = base.pendingInputLine?.() ?? "";
+    const approvalInputState = { sessionId, inputRevision, inputPending: inputPending === true, pendingLine };
+    await requestSensitiveApproval({
+      tool: "send_serial_input",
+      args: { text, appendEnter: args.appendEnter === true,
+        ...(pendingLine ? {pendingLine} : {}), ...(inputPending ? {inputPending: true} : {}),
+        ...(args.trackExit ? {trackedShellCommand: true} : {}) },
+      signal,
+      denied: requireApproval ? "Not executed: the phone owner denied this command. It was not sent."
+        : "Not executed: the phone owner denied this sensitive command. It was not sent.",
+    });
+    signal?.throwIfAborted();
+    return base.execute(args, signal, { userApproved: true, approvalInputState });
+  }
   return {
     get mode() {
       return base.mode;
@@ -253,18 +270,8 @@ function approvedDevice(base, getStatus, requestSensitiveApproval, getCommandPol
     getRecords: () => base.getRecords?.(),
     inspectExecution: (id, options) => base.inspectExecution(id, options),
     observe: () => base.observe?.(),
-    execute: async (args, signal) => {
-      const text = typeof args?.text === "string" ? args.text : "";
-      if (text && (isGuardedCommand(text) || matchesAlwaysAsk(text, getCommandPolicy))) {
-        await requestSensitiveApproval({
-          tool: "send_serial_input",
-          args: { text, appendEnter: args.appendEnter === true },
-          signal,
-          denied: "Not executed: the phone owner denied this sensitive command. It was not sent.",
-        });
-      }
-      return base.execute(args, signal, { userApproved: true });
-    },
+    execute: (args, signal) => execute(args, signal, false),
+    executeWithApproval: (args, signal) => execute(args, signal, true),
   };
 }
 
@@ -792,7 +799,7 @@ export function createResidentAgent(deps = {}) {
       humanAssistantBusy: Boolean(deps.isHumanAgentBusy?.()),
       limits: {
         maxQueue, maxTasks, maxSessions,
-        maxTurns: RESIDENT_MAX_TURNS, maxTools: RESIDENT_MAX_TOOLS,
+        maxTurns: null, maxTools: null,
         requestChars: RESIDENT_MAX_REQUEST_CHARS,
         contextChars: RESIDENT_MAX_CONTEXT_CHARS,
         defaultTaskTimeoutMs: RESIDENT_DEFAULT_TASK_TIMEOUT_MS,

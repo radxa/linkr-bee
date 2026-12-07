@@ -43,7 +43,8 @@ for board in $boards; do
   grep -qx 'CONFIG_LINKR_BLE_BRIDGE_WS_BRIDGE=y' "$config"
   grep -qx 'CONFIG_LINKR_BLE_BRIDGE_UART_RX_DROP_NO_CONN=y' "$config"
   grep -qx 'CONFIG_BT_SMP=y' "$config"
-  grep -qx 'CONFIG_BT_MAX_CONN=2' "$config"
+  grep -qx 'CONFIG_LINKR_BLE_BRIDGE_MAX_PEERS=2' "$config"
+  grep -qx 'CONFIG_BT_MAX_CONN=3' "$config"
   # The air link: every board asks for 7.5-15 ms and (where the controller has
   # it) 2M PHY. A board conf that drops either silently returns the link to the
   # central's default interval, which is what made full-screen programs crawl.

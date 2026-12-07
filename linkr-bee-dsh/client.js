@@ -13099,9 +13099,20 @@ window.__ModuleLoader__.load({
       doFit();
       const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(doFit) : undefined;
       if (observer !== undefined) observer.observe(container);
+      // The resident CLI owns live protocol replies. A panel may be replaying
+      // old output or sharing the session with other panels. Only keyboard
+      // and paste events, marked by xterm just before onData, belong on its
+      // input path.
+      let userInput = false;
+      const coreService = terminal._core?.coreService;
+      const userInputSubscription = typeof coreService?.onUserInput === 'function'
+        ? coreService.onUserInput(() => { userInput = true; })
+        : undefined;
       const typed = terminal.onData((data) => {
+        const fromUser = userInput;
+        userInput = false;
         try {
-          options.onData?.(data);
+          options.onData?.(data, { userInput: fromUser });
         } catch {
           /* a failing sender must not break the terminal */
         }
@@ -13218,6 +13229,7 @@ window.__ModuleLoader__.load({
         },
         dispose() {
           typed.dispose();
+          userInputSubscription?.dispose?.();
           sized.dispose();
           selected.dispose();
           container.removeEventListener('pointerdown', focus);
@@ -13394,6 +13406,7 @@ window.__ModuleLoader__.load({
       ttySize: '终端尺寸',
       autoResizeShort: '自动',
       autoResize: '随面板自动同步目标尺寸',
+      terminalReplies: '允许交互程序查询光标和终端尺寸（本次连接）',
       autoResizeHint: '面板尺寸变化时自动把新尺寸发给板子。关掉后只在点「同步尺寸」时发送。',
       syncSize: '同步尺寸',
       syncSizeHint: '把面板当前的列数/行数发给板子；板子停在 shell 提示符时才会执行。',
@@ -13471,6 +13484,7 @@ window.__ModuleLoader__.load({
       ttySize: 'Terminal size',
       autoResizeShort: 'Auto',
       autoResize: 'Follow the panel size automatically',
+      terminalReplies: 'Answer cursor and screen queries for interactive programs (this session)',
       autoResizeHint: 'Send the new size when the panel changes. Off sends only when you press "Sync size".',
       syncSize: 'Sync size',
       syncSizeHint: 'Send the panel size to the board; it runs at the next idle shell prompt.',
@@ -13863,12 +13877,13 @@ window.__ModuleLoader__.load({
       );
     }
 
-    function ConnectionSettings({ t, onClose }) {
+    function ConnectionSettings({ t, onClose, session, refreshLink }) {
       const [form, setForm] = useState(null);
       const [notice, setNotice] = useState('');
       const [busy, setBusy] = useState(false);
       const [boards, setBoards] = useState(null);
       const [scanning, setScanning] = useState(false);
+      const [settingReplies, setSettingReplies] = useState(false);
       const [tokenEdited, setTokenEdited] = useState(false);
       const baseline = useRef(null);
       // Connection fields decide which board the UART card talks to, so they
@@ -14064,6 +14079,31 @@ window.__ModuleLoader__.load({
             onChange: (e) => setForm({ ...form, timeoutMs: e.target.value }),
           }),
         ),
+        session?.streaming && typeof session.terminalReplies === 'boolean' &&
+          h('label', { className: 'lb-auto' },
+            h('input', {
+              type: 'checkbox',
+              checked: session.terminalReplies,
+              disabled: settingReplies,
+              onChange: async (event) => {
+                const on = event.target.checked;
+                setSettingReplies(true);
+                try {
+                  const response = await fetch('/linkr-bee/terminal-replies', {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ on }),
+                  });
+                  const payload = await response.json();
+                  if (!payload.ok) throw new Error(payload.error);
+                  await refreshLink();
+                } catch (error) {
+                  setNotice(String(error.message || error));
+                } finally {
+                  setSettingReplies(false);
+                }
+              },
+            }), t('terminalReplies'),
+          ),
         h(UartSettings, { t, transport: form.transport, connectionDirty: dirtyConn }),
         h(
           'div',
@@ -14398,7 +14438,11 @@ window.__ModuleLoader__.load({
             const api = mountTerminal(host, {
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
               fontSize: 12.5,
-              onData: (data) => { if (!replaying.current) postInput(data); },
+              // Only real keys reach the target: a terminal reply is not input
+              // for a serial tty (see mountTerminal).
+              onData: (data, info) => {
+                if (!replaying.current && info?.userInput === true) postInput(data);
+              },
               onResize: (cols, rows) => { if (!replaying.current) postResize(cols, rows); },
               onSelectionChange: (text) => {
                 setSelectionText(text || '');
@@ -15062,7 +15106,7 @@ window.__ModuleLoader__.load({
           ),
         settingsOpen &&
           h(ConnectionSettings, {
-            t,
+            t, session, refreshLink,
             onClose: () => {
               setSettingsOpen(false);
               refreshLink();

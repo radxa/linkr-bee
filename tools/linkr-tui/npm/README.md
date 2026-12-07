@@ -37,7 +37,7 @@ The full manual is the project's [CLI guide](https://github.com/radxa/linkr-bee/
 | --- | --- |
 | 1 | `$BEE_CLI_BINARY`, when set, is used as-is (a checkout's build, CI, a packager). |
 | 2 | A previous download is reused: `$XDG_CACHE_HOME/bee-cli/<version>/<target>/bee-cli` (or `%LOCALAPPDATA%` on Windows). |
-| 3 | Otherwise the asset `bee-cli-<target>` is fetched from the `linkr-tui-v<version>` GitHub release and verified against `SHA256SUMS`. |
+| 3 | Otherwise the launcher fetches `bee-cli-<target>` from the `v<version>` GitHub release and verifies it against `SHA256SUMS`. Versions before 1.2.0 use `linkr-tui-v<version>`. |
 
 A mismatch, a missing checksum entry or an unpublished platform is an error, not
 a guess: nothing is executed that the release did not sign for.

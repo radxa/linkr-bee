@@ -110,3 +110,18 @@ test('clear preserves origin mode and scroll margins without sending terminal re
   assert.equal(f.terminal.buffer.active.cursorY, 4);
   assert.deepEqual(replies, []);
 });
+
+test('live and replayed device queries cannot become keyboard input', async t => {
+  const f = fixture(t);
+  const start = source.indexOf('      let userInput = false;', source.indexOf('    function mountTerminal('));
+  const end = source.indexOf('      // Canvas text', start);
+  assert.ok(start >= 0 && end > start);
+  const typed = [], replies = [];
+  const options = { onData(data, info) { (info.userInput ? typed : replies).push(data); } };
+  vm.runInNewContext(source.slice(start, end), { terminal: f.terminal, options });
+  await f.write('\x1b[6n');
+  f.terminal.input('A', true);
+  await f.write('\x1b[6n');
+  assert.deepEqual(typed, ['A']);
+  assert.deepEqual(replies, ['\x1b[1;1R', '\x1b[1;1R']);
+});

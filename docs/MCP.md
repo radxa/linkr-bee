@@ -281,7 +281,7 @@ directly.
   always-ask list, WiFi scans, and the accessory changes the resident agent can
   make (bridge UART, accessory WiFi, WebDAV) still ask on the phone inside the
   task; the resident agent asks per call through the same approval surface. This
-  holds in every access mode, including fully authorized. The resident run is
+  holds in every access mode, including fully authorized. After startup authorization expires, ordinary serial commands also ask on the phone. Tasks have no default turn, tool-call or time limit. Callers can set `maxTurns`, `maxTools` or `timeoutMs` explicitly. The resident run is
   told its authority explicitly instead of inheriting the app's
   Manual/Auto/Full Auto prompt. It uses the app's saved AI
   configuration and the board-stored instructions (a board configuration is used

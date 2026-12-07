@@ -55,7 +55,8 @@ for (const input of Object.keys(meta.inputs)) {
  * runtime fails the bundle test until this script runs again. */
 const sources = {};
 for (const input of Object.keys(meta.inputs)) {
-  if (input.includes("node_modules/")) continue;
+  // Browser-field exclusions such as "(disabled):crypto" are virtual modules.
+  if (input.includes("node_modules/") || input.startsWith("(disabled):")) continue;
   const relative = path.relative(repoDir, path.resolve(input)).split(path.sep).join("/");
   sources[relative] = require("crypto").createHash("sha256")
     .update(fs.readFileSync(path.join(repoDir, relative))).digest("hex");
@@ -75,6 +76,16 @@ for (const name of [...names].sort()) {
       fs.readFileSync(licenseFile, "utf8").trim()
     : `===== ${name} ${manifest.version} (${manifest.license || "unknown"}) =====\n\n` +
       "This package declares the license above but ships no license file.");
+  const noticesDir = path.join(dir, "THIRD_PARTY_NOTICES");
+  if (fs.statSync(noticesDir, { throwIfNoEntry: false })?.isDirectory()) {
+    for (const file of fs.readdirSync(noticesDir).sort()) {
+      const notice = path.join(noticesDir, file);
+      if (fs.statSync(notice).isFile()) {
+        sections.push(`===== ${name} / THIRD_PARTY_NOTICES/${file} =====\n\n` +
+          fs.readFileSync(notice, "utf8").trim());
+      }
+    }
+  }
 }
 
 const bundle = path.join(outDir, "agent-runtime.js");

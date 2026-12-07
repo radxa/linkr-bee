@@ -8,7 +8,7 @@ const mobileDir = path.dirname(fileURLToPath(import.meta.url));
 const repoDir = path.resolve(mobileDir, "..");
 const webDir = path.join(repoDir, "web");
 const browserDependencies = ["@capacitor/core", "@capacitor-community/bluetooth-le",
-  "@earendil-works/pi-agent-core", "@earendil-works/pi-ai",
+  "@earendil-works/pi-agent-core", "@earendil-works/pi-ai", "@earendil-works/pi-schema",
   // Every provider the runtime can stream from has to be listed: one missing
   // adapter is discovered on the first chat that selects it, and Vite answers a
   // late discovery by reloading the page underneath the running session.

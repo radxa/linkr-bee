@@ -153,6 +153,17 @@ for (const approved of [true, false]) {
   });
 }
 
+test("rejecting an assistant WiFi scan sends no management command", async ({page}) => {
+  await page.evaluate(() => window.__test.setControl(async command => { window.commands.push(command); }));
+  let turns = 0;
+  await mockModel(page, () => ++turns === 1 ? {tool: {name: "wifi_scan", args: {}}} : {text: "Scan declined."});
+  await ask(page, "Scan nearby networks");
+  await expect(page.getByRole("button", {name: /Allow scan|允许扫描/})).toBeVisible();
+  await page.getByRole("button", {name: /Reject|拒绝/}).click();
+  await expect(page.locator("#agentMessages")).toContainText("Scan declined.");
+  expect(await page.evaluate(() => window.commands)).toEqual([]);
+});
+
 test("a WiFi password reaches the device but never the transcript", async ({ page }) => {
   await page.evaluate(() => window.__test.setControl(async (command) => {
     window.commands.push(command);

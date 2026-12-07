@@ -7,7 +7,7 @@
 #include "serial_session.h"
 #include "linkr_status_led.h"
 
-#define SESSION_COUNT (CONFIG_BT_MAX_CONN + 4)
+#define SESSION_COUNT (CONFIG_LINKR_BLE_BRIDGE_MAX_PEERS + 4)
 
 /* How long an owner may go without writing before another session may take the
  * console on its own. An explicit @c claim is always immediate; this window is
@@ -234,7 +234,7 @@ static bool session_control(const void *peer, const char *command,
 	else snprintk(response, capacity,
 		"OK control self=%u owner=%u mode=%s epoch=%u peers=%u ble_max=%u linkr_reserved=0 agent_led=1\r\n",
 		self, owner, owner == self ? "control" : owner ? "readonly" : "available",
-		epoch, peers, CONFIG_BT_MAX_CONN);
+		epoch, peers, CONFIG_LINKR_BLE_BRIDGE_MAX_PEERS);
 	k_mutex_unlock(&session_lock);
 	return true;
 }

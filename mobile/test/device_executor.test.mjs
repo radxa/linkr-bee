@@ -64,6 +64,26 @@ test("manual approval is single-use and independent of a UI or model SDK", async
   assert.deepEqual(sent, ["uname -a\r"]);
 });
 
+test("an individual approval in Full Auto gates exactly one command and Stop cancels the next", async () => {
+  const { device, sent } = fixture();
+  device.setMode("full-auto");
+  const first = device.executeWithApproval(query);
+  const record = device.getRecords().at(-1);
+  assert.equal(record.state, "awaiting-approval");
+  assert.deepEqual(sent, []);
+  assert.equal(device.approve(record.id), true);
+  await first;
+  assert.equal(sent.length, 1);
+  const controller = new AbortController();
+  const second = device.executeWithApproval(query, controller.signal);
+  const next = device.getRecords().at(-1);
+  assert.equal(next.state, "awaiting-approval");
+  controller.abort();
+  await assert.rejects(second);
+  assert.equal(device.approve(next.id), false);
+  assert.equal(sent.length, 1);
+});
+
 test("mode changes revoke pending input without silently approving it", async () => {
   const { device, sent } = fixture();
   device.setMode("manual");
