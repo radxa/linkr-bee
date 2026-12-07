@@ -13099,9 +13099,25 @@ window.__ModuleLoader__.load({
       doFit();
       const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(doFit) : undefined;
       if (observer !== undefined) observer.observe(container);
+      // A serial console is not a screen: every byte that reaches the target's
+      // tty is echoed into whatever line the user is typing, so the terminal's
+      // own protocol replies (DSR cursor reports, DA answers, focus reports)
+      // must not go on the wire. A getty answers such a reply with "Login
+      // incorrect" because the reply became part of the user name. xterm fires
+      // onUserInput immediately before onData for real keys, IME input and
+      // paste, and never for a reply it generated itself, so that flag is the
+      // separation. It is the same private hook the browser terminal uses; if a
+      // future xterm drops it, everything is forwarded as before.
+      let userInput = false;
+      const coreService = terminal._core?.coreService;
+      const userInputSubscription = typeof coreService?.onUserInput === 'function'
+        ? coreService.onUserInput(() => { userInput = true; })
+        : undefined;
       const typed = terminal.onData((data) => {
+        const fromUser = userInput || userInputSubscription === undefined;
+        userInput = false;
         try {
-          options.onData?.(data);
+          options.onData?.(data, { userInput: fromUser });
         } catch {
           /* a failing sender must not break the terminal */
         }
@@ -13218,6 +13234,7 @@ window.__ModuleLoader__.load({
         },
         dispose() {
           typed.dispose();
+          userInputSubscription?.dispose?.();
           sized.dispose();
           selected.dispose();
           container.removeEventListener('pointerdown', focus);
@@ -14398,7 +14415,11 @@ window.__ModuleLoader__.load({
             const api = mountTerminal(host, {
               fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
               fontSize: 12.5,
-              onData: (data) => { if (!replaying.current) postInput(data); },
+              // Only real keys reach the target: a terminal reply is not input
+              // for a serial tty (see mountTerminal).
+              onData: (data, info) => {
+                if (!replaying.current && info?.userInput !== false) postInput(data);
+              },
               onResize: (cols, rows) => { if (!replaying.current) postResize(cols, rows); },
               onSelectionChange: (text) => {
                 setSelectionText(text || '');
