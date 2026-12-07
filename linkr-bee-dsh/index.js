@@ -325,7 +325,7 @@ async function runBee(config, args, { stdinText, keepStdinOpenMs, signal, onEven
     let child;
     try {
       const cli = resolveCli(config);
-      const env = { ...process.env };
+      const env = { ...process.env, LINKR_TERMINAL_REPLIES: '0' };
       if (config?.lanToken) env.LINKR_LAN_TOKEN = config.lanToken;
       // windowsHide: a one-shot run must not flash a console window under the
       // desktop app once per command.
@@ -1163,6 +1163,7 @@ function makeSession(child, ready, config) {
   return {
     child, ready, request, markDirty,
     supports: { watch: ops.includes('watch'), resize: ops.includes('resize'), monitor: ops.includes('monitor') },
+    terminalReplies: ops.includes('terminal-replies') ? false : undefined,
     watching: false,
     watchBorrowers: 0,
     get busy() { return requestCount; },
@@ -1206,7 +1207,7 @@ async function ensureSession(config, signal) {
       const dial = await dialArgs(config, startSignal, start);
       startSignal.throwIfAborted();
       const cli = resolveCli(config);
-      const env = { ...process.env };
+      const env = { ...process.env, LINKR_TERMINAL_REPLIES: '0' };
       if (config?.lanToken) env.LINKR_LAN_TOKEN = config.lanToken;
       const child = trackChild(spawn(cli.command, [...cli.args, ...dial, '--json', '--serve'],
         { stdio: ['pipe', 'pipe', 'pipe'], env, windowsHide: true }));
@@ -1518,6 +1519,7 @@ function sessionInfo() {
     mode: !watchWanted ? 'off' : monitorWanted ? 'poll' : 'watch',
     active: active !== null,
     watching: active !== null && active.watching,
+    terminalReplies: active?.terminalReplies,
     ops: active?.ready?.ops ?? [],
   };
 }
@@ -2165,9 +2167,23 @@ export function apply(ctx, rawConfig) {
             }
             return;
           }
-          // The terminal's geometry: sent straight through, never debounced
-          // here (the panel owns its own debounce) and never worth a dial of
-          // its own — a resize rides the session that is already up.
+          if (req.method === 'POST' && path === '/terminal-replies') {
+            try {
+              const { on } = await readBody(req);
+              const active = session;
+              if (typeof on !== 'boolean') throw new Error('on must be a boolean');
+              if (!watchWanted || active?.terminalReplies === undefined || active.closed) {
+                throw new Error('Terminal replies require a live console and a compatible bee-cli.');
+              }
+              requireSuccess(await active.request('terminal-replies', { on }, undefined, instanceSignal), 'terminal-replies');
+              active.terminalReplies = on;
+              sendJson(res, 200, { ok: true, session: sessionInfo() });
+            } catch (error) {
+              sendJson(res, 400, { ok: false, error: String(error.message || error) });
+            }
+            return;
+          }
+          // A resize uses the current session and never dials a new link.
           if (req.method === 'POST' && path === '/resize') {
             try {
               const body = await readBody(req);
