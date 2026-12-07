@@ -22,10 +22,103 @@ BUILD_ASSERT(!IS_ENABLED(CONFIG_TASK_WDT_DUMMY),
 
 #define FEED_INTERVAL_MS 1000
 
-static const char *const channel_names[] = {
-	"startup", "system workqueue", "UART RX", "UART TX",
-	"management request", "management TX",
+/* The host harness compiles this file without the Zephyr headers, so keep the
+ * few conveniences it needs local rather than assuming they are included. */
+#ifndef ARRAY_SIZE
+#define ARRAY_SIZE(array) (sizeof(array) / sizeof((array)[0]))
+#endif
+
+#if defined(__ZEPHYR__)
+/* The RTC-retained segment survives a reset; a host build has no such thing. */
+#define LINKR_RTC_RETAINED \
+	__attribute__((section(".rtc_timer_data_in_rtc_mem"), used))
+#else
+#define LINKR_RTC_RETAINED
+#endif
+
+/* One owner per channel: the name goes in the log line, the index goes in the
+ * RTC-retained note so the next boot can name the channel that stopped. */
+struct watchdog_owner {
+	const char *name;
+	uint8_t index;
 };
+
+static const struct watchdog_owner owners[] = {
+	{ "startup", LINKR_WDT_STARTUP },
+	{ "system workqueue", LINKR_WDT_SYSWORK },
+	{ "UART RX", LINKR_WDT_UART_RX },
+	{ "UART TX", LINKR_WDT_UART_TX },
+	{ "management request", LINKR_WDT_MGMT_REQUEST },
+	{ "management TX", LINKR_WDT_MGMT_TX },
+};
+
+BUILD_ASSERT(ARRAY_SIZE(owners) == LINKR_WDT_CHANNEL_COUNT);
+
+/* Survives a reset. The USB console re-enumerates on reset, so the printk that
+ * names the channel is usually lost; this note is not. The segment is NOLOAD
+ * and not initialized at power-on, hence the magic. */
+#define LINKR_RESET_NOTE_MAGIC 0x4c525354U /* "LRST" */
+
+struct linkr_reset_note_raw {
+	uint32_t magic;
+	struct linkr_reset_note note;
+};
+
+static struct linkr_reset_note_raw reset_note LINKR_RTC_RETAINED;
+
+void linkr_reset_note_set(uint8_t code, uint8_t aux, uint8_t conns,
+			  uint8_t up, uint32_t detail)
+{
+	reset_note.note.code = code;
+	reset_note.note.aux = aux;
+	reset_note.note.conns = conns;
+	reset_note.note.up = up;
+	reset_note.note.uptime_ms = (uint32_t)k_uptime_get();
+	reset_note.note.detail = detail;
+	/* Publish last: a reset in the middle of the write must not leave a
+	 * note that looks complete. */
+	reset_note.magic = LINKR_RESET_NOTE_MAGIC;
+}
+
+/* Kept for the running session so a site can ask the board (through @info)
+ * what the last reset was, without needing to have been watching the console
+ * at the moment it booted. */
+static struct linkr_reset_note last_note;
+static bool have_last_note;
+
+bool linkr_reset_note_take(struct linkr_reset_note *out)
+{
+	if (reset_note.magic != LINKR_RESET_NOTE_MAGIC) {
+		return false;
+	}
+	*out = reset_note.note;
+	last_note = reset_note.note;
+	have_last_note = true;
+	reset_note.magic = 0;
+	return true;
+}
+
+bool linkr_reset_note_last(struct linkr_reset_note *out)
+{
+	if (!have_last_note) {
+		return false;
+	}
+	*out = last_note;
+	return true;
+}
+
+const char *linkr_reset_note_name(uint8_t code)
+{
+	switch (code) {
+	case LINKR_RESET_WATCHDOG:
+		return "watchdog";
+	case LINKR_RESET_ADVERTISE:
+		return "advertising";
+	default:
+		return "unknown";
+	}
+}
+
 static int channels[LINKR_WDT_CHANNEL_COUNT];
 /* Written only by the owning thread/work item, after initialization. */
 static int64_t last_feed[LINKR_WDT_CHANNEL_COUNT];
@@ -33,9 +126,15 @@ static struct k_work_delayable health_work;
 
 static void watchdog_expired(int channel_id, void *user_data)
 {
+	const struct watchdog_owner *owner = user_data;
+
 	ARG_UNUSED(channel_id);
-	/* ISR context: do not acquire application locks or flush deferred logs. */
-	printk("Linkr watchdog timeout: %s; rebooting\n", (const char *)user_data);
+	/* ISR context: do not acquire application locks or flush deferred logs.
+	 * The note is a plain store into RTC memory and is what survives the
+	 * reset; the printk below usually does not, because the USB console
+	 * re-enumerates. */
+	linkr_reset_note_set(LINKR_RESET_WATCHDOG, owner->index, 0, 0, 0);
+	printk("Linkr watchdog timeout: %s; rebooting\n", owner->name);
 	sys_reboot(SYS_REBOOT_COLD);
 }
 
@@ -81,10 +180,10 @@ static int watchdog_init(void)
 	}
 	for (int i = 0; i < LINKR_WDT_CHANNEL_COUNT; i++) {
 		channels[i] = task_wdt_add(CONFIG_LINKR_BLE_BRIDGE_WATCHDOG_TIMEOUT_MS,
-					 watchdog_expired, (void *)channel_names[i]);
+					 watchdog_expired, (void *)&owners[i]);
 		if (channels[i] < 0) {
 			LOG_ERR("Watchdog channel %s failed: %d",
-				channel_names[i], channels[i]);
+				owners[i].name, channels[i]);
 			k_panic();
 		}
 		last_feed[i] = k_uptime_get();
@@ -92,6 +191,19 @@ static int watchdog_init(void)
 	if (hwinfo_get_reset_cause(&reset_cause) == 0) {
 		LOG_INF("Reset cause: 0x%08x", reset_cause);
 		(void)hwinfo_clear_reset_cause();
+	}
+	{
+		struct linkr_reset_note note;
+
+		if (linkr_reset_note_take(&note)) {
+			/* printk, not LOG_WRN: the logging subsystem may not be up
+			 * this early, and this is the one line that explains a
+			 * self-inflicted reboot. */
+			printk("Linkr previous boot ended in %s: aux=%u conns=%u "
+			       "up=%u uptime=%u ms detail=%u\n",
+			       linkr_reset_note_name(note.code), note.aux,
+			       note.conns, note.up, note.uptime_ms, note.detail);
+		}
 	}
 	k_work_init_delayable(&health_work, health_check);
 	k_work_reschedule(&health_work, K_MSEC(FEED_INTERVAL_MS));

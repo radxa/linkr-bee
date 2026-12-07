@@ -26,9 +26,11 @@
 #include <zephyr/drivers/uart.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/logging/log_ctrl.h>
 #include <zephyr/settings/settings.h>
 #include <zephyr/storage/flash_map.h>
 #include <zephyr/sys/atomic.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/sys/ring_buffer.h>
 #if IS_ENABLED(CONFIG_SYS_HEAP_RUNTIME_STATS)
 #include <zephyr/sys/sys_heap.h>
@@ -175,6 +177,86 @@ static struct k_mutex conn_lock;
 static struct k_mutex uart_config_lock;
 static struct k_work_delayable advertise_work;
 static atomic_t advertise_refresh_req;
+static uint32_t advertise_failures;
+static int64_t advertise_failed_since;
+/* How many connections have been established since this boot. With it, a
+ * connection count taken later can be attributed: one object more than this
+ * number of events was created by something other than a connection. */
+static atomic_t conn_events;
+/* Resource telemetry. "The board is up but cannot be found" is a connection
+ * object pool with nothing left to hand out: connectable advertising reserves
+ * one for the next peer, so the pool has to be wider than the number of links
+ * in use (see CONFIG_BT_MAX_CONN). The application cannot read that pool
+ * directly, and by the time advertising fails the failed call is the only trace
+ * left. One line a minute shows a pool draining, and the same line is written
+ * when advertising first fails, so the exhausted pool is named by the log
+ * instead of guessed later. */
+#define LINKR_DIAG_PERIOD K_SECONDS(60)
+static struct k_work_delayable linkr_diag_work;
+
+struct linkr_diag_conns {
+	unsigned int total;
+	unsigned int established;
+	/* State of the first object that is not connected, or -1. A CONNECTING
+	 * one is normally the reservation advertising just made for the next
+	 * peer; anything else deserves a look. */
+	int ghost_state;
+};
+
+static void linkr_count_conn(struct bt_conn *conn, void *data)
+{
+	struct linkr_diag_conns *counts = data;
+	struct bt_conn_info info;
+
+	counts->total += 1;
+	if (bt_conn_get_info(conn, &info) != 0) {
+		return;
+	}
+	if (info.state == BT_CONN_STATE_CONNECTED) {
+		counts->established += 1;
+	} else if (counts->ghost_state < 0) {
+		counts->ghost_state = (int)info.state;
+	}
+}
+
+static void linkr_conn_counts(struct linkr_diag_conns *counts)
+{
+	counts->total = 0;
+	counts->established = 0;
+	counts->ghost_state = -1;
+	bt_conn_foreach(BT_CONN_TYPE_ALL, linkr_count_conn, counts);
+}
+
+static void linkr_diag_report(const char *tag)
+{
+	struct linkr_diag_conns counts;
+
+	linkr_conn_counts(&counts);
+	/* total counts every reachable object; established counts the ones that
+	 * still have a link. Compare total against CONFIG_BT_MAX_CONN: when they
+	 * meet, the next advertising start has no object left to reserve. */
+	LOG_INF("%s: uptime=%lld ms links=%u conns=%u up=%u ghost=%d adv_fail=%u",
+		tag, (long long)k_uptime_get(), ble_link_count(), counts.total,
+		counts.established, counts.ghost_state,
+		(unsigned int)advertise_failures);
+}
+
+static void linkr_diag_tick(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	linkr_diag_report("diag");
+	k_work_reschedule(&linkr_diag_work, LINKR_DIAG_PERIOD);
+}
+
+/* A wedged controller answers every bt_le_adv_start() with -ENOMEM: the board
+ * runs, the UART keeps flowing, and nothing on the air ever finds it. Retrying
+ * forever is what turns a recoverable fault into a board that looks dead until
+ * someone unplugs it, so a run of failures ends in a cold reboot. Any
+ * successful start clears the run, including the early return while a peer is
+ * connected, so only a persistent failure reaches the threshold.
+ * The counter is owned by the system workqueue (advertise_work). */
+#define ADVERTISE_FAILURE_LIMIT 30
+#define ADVERTISE_RETRY_MS 500
 static uint8_t linkr_identity = BT_ID_DEFAULT;
 static atomic_t wifi_scan_request_id;
 #if LINKR_UART_AUTOBAUD
@@ -923,9 +1005,45 @@ static void advertise_retry(struct k_work *work)
 	}
 
 	err = advertise_start();
-	if (err && err != -EALREADY) {
-		k_work_reschedule(&advertise_work, K_MSEC(500));
+	if (!err) {
+		advertise_failures = 0;
+		return;
 	}
+
+	if (advertise_failures == 0) {
+		advertise_failed_since = k_uptime_get();
+	}
+	advertise_failures += 1;
+
+	if (advertise_failures == 1) {
+		/* Say which pool gave up while the evidence is still live. */
+		linkr_diag_report("advertising stalled");
+	}
+
+	if (advertise_failures >= ADVERTISE_FAILURE_LIMIT) {
+		/* Fifteen seconds of "should be advertising, cannot be": the
+		 * controller is wedged and only a restart clears it. Name the
+		 * reason before the reset, so the USB console explains what
+		 * looks like a spontaneous reboot. */
+		LOG_ERR("BLE advertising failed %u times in %lld ms (%d); rebooting",
+			(unsigned int)advertise_failures,
+			(long long)(k_uptime_get() - advertise_failed_since), err);
+
+		struct linkr_diag_conns counts;
+
+		linkr_conn_counts(&counts);
+		/* The reset re-enumerates the USB console, so the line above is
+		 * usually lost on the way out; the note is not. */
+		linkr_reset_note_set(LINKR_RESET_ADVERTISE,
+				     (uint8_t)MIN(advertise_failures, 255U),
+				     (uint8_t)MIN(counts.total, 255U),
+				     (uint8_t)MIN(counts.established, 255U),
+				     (uint32_t)err);
+		LOG_PANIC();
+		sys_reboot(SYS_REBOOT_COLD);
+	}
+
+	k_work_reschedule(&advertise_work, K_MSEC(ADVERTISE_RETRY_MS));
 }
 
 static void advertise_schedule(k_timeout_t delay)
@@ -977,8 +1095,10 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	ble_diag.connected_count++;
 	schedule_ble_diag_marker_write();
 #endif
+	atomic_inc(&conn_events);
 	LOG_INF("BLE connected; requesting encryption");
 	linkr_ble_security_connected(conn);
+	linkr_diag_report("conn+");
 }
 
 static void disconnected(struct bt_conn *conn, uint8_t reason)
@@ -1032,6 +1152,11 @@ static void recycled(void)
 {
 	/* Also recover explicitly after failed-to-establish connections. */
 	advertise_schedule(K_NO_WAIT);
+	/* The object is actually freed here, one callback after disconnected().
+	 * A session that ends with conns still above zero is a reference nobody
+	 * dropped, and the count says so at the moment it happens instead of two
+	 * leaks later, when advertising stops working. */
+	linkr_diag_report("recycled");
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {
@@ -1551,6 +1676,16 @@ static void diagnostics_response(struct bt_conn *conn)
 	uint32_t dropped_no_conn = 0;
 	uint32_t buffered = ring_buf_size_get(&uart_rx_ring);
 	bt_security_t security = bt_conn_get_security(conn);
+	struct linkr_diag_conns conns;
+	struct linkr_reset_note last_reset;
+	const char *previous_reset_name = "none";
+	unsigned int previous_reset_aux = 0;
+
+	linkr_conn_counts(&conns);
+	if (linkr_reset_note_last(&last_reset)) {
+		previous_reset_name = linkr_reset_note_name(last_reset.code);
+		previous_reset_aux = last_reset.aux;
+	}
 
 #if !IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_TEST_UART_LOOPBACK_VERIFY)
 	dropped = (uint32_t)atomic_get(&uart_rx_dropped);
@@ -1560,9 +1695,11 @@ static void diagnostics_response(struct bt_conn *conn)
 				    CONFIG_LINKR_BLE_BRIDGE_FIRMWARE_VERSION,
 				    KERNEL_VERSION_STRING);
 	(void)send_control_response(conn,
-				    "@info sys uptime_ms=%lld owner=%u links=%d security=%u\r\n",
+				    "@info sys uptime_ms=%lld owner=%u links=%d security=%u conns=%u up=%u ghost=%d events=%u last_reset=%s aux=%u\r\n",
 				    (long long)k_uptime_get(), 0U, ble_link_count(),
-				    (unsigned int)security);
+				    (unsigned int)security, conns.total, conns.established,
+				    conns.ghost_state, (unsigned int)atomic_get(&conn_events),
+				    previous_reset_name, previous_reset_aux);
 	(void)send_control_response(conn,
 				    "@info uart dropped=%u dropped_no_conn=%u buffer=%u/%u\r\n",
 				    dropped, dropped_no_conn, buffered, UART_RX_BUFFER_SIZE);
@@ -2731,6 +2868,11 @@ int main(void)
 #if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_TEST_UART_LOOPBACK_VERIFY)
 	k_sem_give(&bridge_start_sem);
 #endif
+	k_work_init_delayable(&linkr_diag_work, linkr_diag_tick);
+	k_work_reschedule(&linkr_diag_work, LINKR_DIAG_PERIOD);
+	/* First sample: anything counted here was taken before a client ever
+	 * connected, so it belongs to the boot path and not to a session. */
+	linkr_diag_report("boot");
 	LOG_INF("Linkr Bee UART bridge ready on %s", bridge_uart->name);
 	linkr_watchdog_boot_complete();
 
