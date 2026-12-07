@@ -7,7 +7,7 @@
 export const ABOUT_DATA = {
   "app": {
     "name": "Linkr Bee Terminal",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "license": "Apache-2.0",
     "licenseUrl": "https://github.com/radxa/linkr-bee/blob/main/LICENSE",
     "repository": "https://github.com/radxa/linkr-bee",
@@ -73,13 +73,19 @@ export const ABOUT_DATA = {
         },
         {
           "name": "@earendil-works/pi-agent-core",
-          "version": "1.3.0",
+          "version": "1.8.0",
           "license": "MIT",
           "url": "https://github.com/earendil-works/pi"
         },
         {
           "name": "@earendil-works/pi-ai",
-          "version": "1.3.0",
+          "version": "1.8.0",
+          "license": "MIT",
+          "url": "https://github.com/earendil-works/pi"
+        },
+        {
+          "name": "@earendil-works/pi-schema",
+          "version": "1.8.0",
           "license": "MIT",
           "url": "https://github.com/earendil-works/pi"
         },
@@ -90,13 +96,55 @@ export const ABOUT_DATA = {
           "url": "https://github.com/anthropics/anthropic-sdk-typescript"
         },
         {
+          "name": "@earendil-works/pi-telemetry",
+          "version": "1.8.0",
+          "license": "MIT",
+          "url": "https://github.com/earendil-works/pi"
+        },
+        {
           "name": "@google/genai",
-          "version": "2.21.0",
+          "version": "3.6.1",
           "license": "Apache-2.0",
           "url": "https://github.com/googleapis/js-genai"
         },
         {
           "name": "@stablelib/base64",
+          "version": "1.0.1",
+          "license": "MIT",
+          "url": "https://github.com/StableLib/stablelib"
+        },
+        {
+          "name": "@stablelib/binary",
+          "version": "1.0.1",
+          "license": "MIT",
+          "url": "https://github.com/StableLib/stablelib"
+        },
+        {
+          "name": "@stablelib/ed25519",
+          "version": "1.0.3",
+          "license": "MIT",
+          "url": "https://github.com/StableLib/stablelib"
+        },
+        {
+          "name": "@stablelib/int",
+          "version": "1.0.1",
+          "license": "MIT",
+          "url": "https://github.com/StableLib/stablelib"
+        },
+        {
+          "name": "@stablelib/random",
+          "version": "1.0.2",
+          "license": "MIT",
+          "url": "https://github.com/StableLib/stablelib"
+        },
+        {
+          "name": "@stablelib/sha512",
+          "version": "1.0.1",
+          "license": "MIT",
+          "url": "https://github.com/StableLib/stablelib"
+        },
+        {
+          "name": "@stablelib/wipe",
           "version": "1.0.1",
           "license": "MIT",
           "url": "https://github.com/StableLib/stablelib"
@@ -109,7 +157,7 @@ export const ABOUT_DATA = {
         },
         {
           "name": "openai",
-          "version": "7.19.0",
+          "version": "7.59.0",
           "license": "Apache-2.0",
           "url": "https://github.com/openai/openai-node"
         },
@@ -133,15 +181,9 @@ export const ABOUT_DATA = {
         },
         {
           "name": "standardwebhooks",
-          "version": "1.1.1",
+          "version": "1.4.1",
           "license": "MIT",
           "url": "https://github.com/standard-webhooks/standard-webhooks"
-        },
-        {
-          "name": "typebox",
-          "version": "1.3.27",
-          "license": "MIT",
-          "url": "https://github.com/sinclairzx81/typebox"
         }
       ]
     },

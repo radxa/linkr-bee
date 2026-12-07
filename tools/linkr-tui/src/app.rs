@@ -926,6 +926,7 @@ pub struct App {
     pub agent_replies: Vec<crate::agent::runtime::PendingReply>,
     /// The device's own output, as the serial pane shows it.
     pub terminal: TerminalPane,
+    pub terminal_replies_enabled: bool,
     /// The target tty's size, and whether it is safe to tell it yet.
     ///
     /// Kept beside the pane because the two must agree: the pane wraps at the
@@ -1114,6 +1115,7 @@ impl Default for App {
             agent_client: None,
             agent_replies: Vec::new(),
             terminal: TerminalPane::new(),
+            terminal_replies_enabled: std::env::var("LINKR_TERMINAL_REPLIES").as_deref() != Ok("0"),
             geometry: crate::serial::geometry::TerminalGeometrySync::new(80, 24),
             decode_loss_noticed: false,
             enter: crate::serial::keys::EnterMode::default(),
@@ -3126,8 +3128,11 @@ impl App {
         // dropped, which is the right way round — a cursor report delivered late
         // is worse than one never sent, because the program that asked has
         // already given up and moved on.
+        let may_reply = self.terminal_replies_enabled && !self.control_readonly();
         for reply in self.terminal.take_replies() {
-            self.session.send(&reply);
+            if may_reply {
+                self.session.send(&reply);
+            }
         }
         // The target's tty is its own screen: it keeps the size an earlier
         // client gave it until someone says otherwise. Say so now that the
@@ -6373,6 +6378,24 @@ mod tests {
         );
         assert_eq!(app.tx, 16, "and the byte counter counted them");
         assert!(app.terminal.vt().is_blank(), "a question is not text");
+    }
+
+    #[test]
+    fn terminal_replies_drop_queries_while_disabled_or_readonly() {
+        let (mut app, wire) = connected_over_lan(Lang::En);
+        app.terminal_replies_enabled = false;
+        wire.feed(b"A\x1b[6n");
+        assert!(pump_until(&mut app, |app| app.rx >= 5));
+        app.terminal_replies_enabled = true;
+        wire.feed_control("OK control self=1 owner=2 mode=readonly epoch=1 peers=2");
+        assert!(pump_until(&mut app, |app| app.control_readonly()));
+        wire.feed(b"B\x1b[6n");
+        assert!(pump_until(&mut app, |app| app.rx >= 10));
+        wire.feed_control("OK control self=1 owner=1 mode=control epoch=2 peers=2");
+        assert!(pump_until(&mut app, |app| !app.control_readonly()));
+        wire.feed(b"C\x1b[6n");
+        assert!(pump_until(&mut app, |_| wire.sent_len() > 0));
+        assert_eq!(wire.take_sent(), b"\x1b[1;4R");
     }
 
     /// The console is the user's: the interface never types a size command

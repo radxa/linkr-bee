@@ -332,6 +332,12 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
       active.rejectApproval(new Error("User rejected this input. Do not request it again."));
       return true;
     },
+    executeWithApproval(args, signal) {
+      const { sessionId, inputRevision, inputPending } = getStatus();
+      const approvalInputState = { sessionId, inputRevision, inputPending: inputPending === true,
+        pendingLine: inputLines.current(sessionId) };
+      return api.execute(args, signal, { requireApproval: true, approvalInputState });
+    },
     /* `userApproved` is an ordinary-command approval, and it is text-scoped: the
      * caller showed this exact text on its own surface (the MCP phone card, a
      * resident task's sensitive-command card, or a button the user pressed that
@@ -345,7 +351,7 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
      * never covered. That is the shard bypass. A caller that classified the
      * joined line itself may assert coverage with `sensitiveApproved`
      * (web/mcp_server.js does, from the same console line this executor sees). */
-    async execute(args, signal, { userApproved = false, sensitiveApproved = false, approvalInputState = null, shellSetup = null, hideTerminalEcho = false } = {}) {
+    async execute(args, signal, { userApproved = false, sensitiveApproved = false, requireApproval = false, approvalInputState = null, shellSetup = null, hideTerminalEcho = false } = {}) {
       signal?.throwIfAborted();
       if (active) throw new Error("Another serial action is still active.");
       if (typeof args?.text !== "string" || !args.text.length || args.text.length > 2048 || typeof args.appendEnter !== "boolean") {
@@ -431,11 +437,11 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
       /* Approval is text-scoped: it is honoured only while the write runs the
        * string the caller showed, never when a pending line makes the executed
        * command a different one. */
-      const needsApproval = userApproved
+      const needsApproval = requireApproval || (userApproved
         ? !sensitiveApproved && !appComposed && inputReview.continuesPendingLine && inputReview.needsReview
         : requiresInputApproval(mode, {...args, text:requestedInput.text}, record.payload,
           status.inputPending, getCommandPolicy(), appComposed ? null : inputReview) ||
-          inputReview.destructive || (mode === "auto" && record.console.kind !== "shell");
+          inputReview.destructive || (mode === "auto" && record.console.kind !== "shell"));
       try {
         if (needsApproval) {
           record.state = "awaiting-approval";

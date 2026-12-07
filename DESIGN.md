@@ -278,6 +278,7 @@ components:
 - 键盘弹出、等待选择只压缩分屏里的终端；仅助手已经是最宽布局，不再折叠。
 - 助手对话区自动跟随到底的条件是"距底 <64px"：工具行、执行过程、展开的活动组、
   执行结果更新都算一次内容变化，必须一起跟随；用户主动上滚阅读历史时不得被拉回。
+  离开底部时，在输入框上方提供「回到最新」，点击后恢复跟随。
 - ≤400px 动作按钮保持 10px 内边距且不收缩（8px 时"设置/退出"会挤成一列）；
   ≤360px 由档位选择器让出空间：隐藏 caption、去掉 112px 最小宽度。
 
@@ -285,6 +286,9 @@ components:
 - Assistant questions use an inline fieldset in the tool message: a question,
   2–6 radio or checkbox options with short descriptions, optional free text,
   and an explicit Continue action. Nothing is preselected or sent on selection.
+- Keep optional text behind a disclosure. Show a preview of any draft when folded.
+  After submission, replace the form with the question and submitted answer.
+  Show skipped and cancelled questions without displaying unsubmitted selections.
 - Choices have 44 px minimum targets, wrap long text, and use existing form,
   focus and panel tokens. Stop, close, mode changes and reconnect retire the
   controls; restored history never reactivates a question.

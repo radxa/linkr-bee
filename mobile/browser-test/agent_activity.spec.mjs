@@ -46,6 +46,89 @@ test('manual disclosure expansion survives streaming and completion',async({page
   release();await expect(page.locator('#agentAsk')).toBeEnabled();await expect(group).toHaveAttribute('open','');
 });
 
+test('answering a choice after 32 replies continues observation and returns the final answer', async ({page}, info) => {
+  const answer = '日志中记录了一次 USB 断开。';
+  const requests = await setup(page, (request, round) => {
+    if (round < 32) return {tool: {name: 'read_serial_log'}};
+    if (round === 32) return {tool: {name: 'ask_user', args: {question: '要查看哪项结果？',
+      options: [{label: '现有日志'}, {label: '连接状态'}]}}};
+    if (round === 33) {
+      const result = JSON.parse(request.messages.findLast(message => message.role === 'tool').content);
+      expect(result.selected[0].label).toBe('现有日志');
+      expect(request.tools.map(tool => tool.function.name)).toContain('read_serial_log');
+      return {tool: {name: 'read_serial_log', args: {after: 0}}};
+    }
+    expect(request.messages.findLast(message => message.role === 'tool').content).toContain('USB disconnected');
+    return {text: answer};
+  }, {lang: 'zh', theme: 'light'});
+  await page.evaluate(() => window.__activity.handleIncomingBytes(new TextEncoder().encode('USB disconnected\r\n')));
+  await ask(page, '帮我看一下这次断连。');
+  const choice = page.locator('.agent-choice');
+  await choice.getByRole('radio', {name: '现有日志'}).check();
+  await choice.getByRole('button', {name: '确认选择'}).click();
+  await expect(page.locator('#agentMessages > .agent-assistant').last()).toContainText(answer);
+  await expect(page.locator('#agentAsk')).toBeEnabled();
+  await expect(page.locator('#agentQueueControls')).toBeHidden();
+  expect(requests).toHaveLength(34);
+  expect(await page.evaluate(() => window.sent)).toEqual([]);
+  await page.screenshot({path: info.outputPath('continued-observation.png')});
+});
+
+test('after 15 minutes a foreground task can approve and send the next command', async ({page}, info) => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const requests = await setup(page, async (_request, round) => {
+    if (round === 1) {
+      await gate;
+      return {tool: {name: 'send_serial_input', args: {text: 'date', appendEnter: true}}};
+    }
+    return {text: 'The command was sent.'};
+  });
+  await page.evaluate(() => window.__activity.handleIncomingBytes(new TextEncoder().encode('user@board:~$ ')));
+  await ask(page, 'Read the device clock');
+  await expect.poll(() => requests.length).toBe(1);
+  await page.clock.setFixedTime(new Date(Date.now() + 16 * 60000));
+  release();
+  const send = page.locator('.agent-activity').getByRole('button', {name: 'Send', exact: true});
+  await expect(send).toBeVisible();
+  expect(await page.evaluate(() => window.sent)).toEqual([]);
+  await page.screenshot({path: info.outputPath('continued-device-approval.png')});
+  await send.click();
+  await expect(page.locator('#agentMessages')).toContainText('The command was sent.');
+  expect(await page.evaluate(() => window.sent.join('').trim())).toBe('date');
+});
+
+test('opening a long reasoning block includes its last streamed characters', async ({page}) => {
+  const thinking = '观察设备状态。'.repeat(2000) + '末尾的观察结果';
+  await setup(page, () => ({thinking, text: 'Finished.'}), {lang: 'zh', theme: 'light'});
+  await ask(page);
+  await expect(page.locator('#agentAsk')).toBeEnabled();
+  await page.locator('.agent-activity > summary').click();
+  await page.locator('.agent-reasoning > summary').click();
+  await expect(page.locator('.agent-reasoning .agent-message-text')).toHaveText(thinking);
+});
+
+test('long serial tool previews expand locally without a history-loss warning', async ({page}, info) => {
+  const output = 'serial output\n'.repeat(220) + 'last received line';
+  const requests = await setup(page, (_request, round) => round === 1
+    ? {tool: {name: 'read_serial_log', args: {after: 0}}}
+    : {text: 'Log read.'}, {lang: 'zh', theme: 'light'});
+  await page.evaluate(text => window.__activity.handleIncomingBytes(new TextEncoder().encode(text)), output);
+  await ask(page);
+  await expect(page.locator('#agentAsk')).toBeEnabled();
+  await page.locator('.agent-activity > summary').click();
+  const row = page.locator('.agent-read_serial_log');
+  const more = row.locator('details');
+  await expect(more).not.toHaveAttribute('open');
+  await expect(row).not.toContainText('部分早期串口日志已移出缓冲区');
+  await more.locator('summary').click();
+  await expect(more).toContainText('last received line');
+  expect(requests).toHaveLength(2);
+  expect(await page.evaluate(() => window.sent)).toEqual([]);
+  await more.locator('summary').scrollIntoViewIfNeeded();
+  await page.screenshot({path: info.outputPath('serial-preview-expanded.png')});
+});
+
 test('a tool error remains expanded and final answer text stays ordinary text',async({page})=>{
   await setup(page,(request,round)=>round===1?{tool:{name:'missing_tool'}}:{text:'Thinking about the issue is not a separate reasoning channel. The tool is unavailable.'});
   await ask(page);await expect(page.locator('#agentAsk')).toBeEnabled();
@@ -82,7 +165,7 @@ test('Enter sends, Shift+Enter adds a line, and IME composition never sends',asy
 test('Enter while running queues a follow-up instead of writing to UART',async({page})=>{
   let release;const gate=new Promise(resolve=>release=resolve);
   const requests=await setup(page,async(request,round)=>{if(round===1)await gate;return{text:round===1?'First result.':'Follow-up result.'}});await ask(page);
-  await expect(page.locator('#agentFollowUp')).toBeEnabled();await page.locator('#agentQuestion').fill('Next task');await page.locator('#agentQuestion').press('Enter');
+  await expect(page.locator('#agentQueueControls')).toBeHidden();await page.locator('#agentQuestion').fill('Next task');await expect(page.locator('#agentFollowUp')).toBeEnabled();await page.locator('#agentQuestion').press('Enter');
   await expect(page.locator('#agentQueue')).toContainText('Next task');release();await expect(page.locator('#agentAsk')).toBeEnabled();expect(requests).toHaveLength(2);expect(await page.evaluate(()=>window.sent)).toEqual([]);
 });
 

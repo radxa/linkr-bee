@@ -272,6 +272,7 @@ export function isDiagnosticsDone(line) {
 export function accessoryChangeSummary(command, lang = "en") {
   const zh = String(lang).startsWith("zh");
   const text = String(command ?? "");
+  if (text === "@w scan") return zh ? "扫描附近的 WiFi 网络" : "Scan nearby WiFi networks";
   if (text.startsWith("@u=")) {
     const settings = text.slice(3);
     return zh ? `把桥接串口改为 ${settings}` : `Set the bridge UART to ${settings}`;
@@ -302,9 +303,9 @@ export function requestAccessoryApproval({ container, command, lang = "en", sign
     const rejectButton = document.createElement("button");
     approveButton.type = "button"; approveButton.className = "btn btn-primary";
     rejectButton.type = "button"; rejectButton.className = "btn";
-    approveButton.textContent = zh ? "允许修改" : "Allow change";
+    approveButton.textContent = command === "@w scan" ? (zh ? "允许扫描" : "Allow scan") : (zh ? "允许修改" : "Allow change");
     rejectButton.textContent = zh ? "拒绝" : "Reject";
-    note.textContent = zh
+    note.textContent = command === "@w scan" ? (zh ? "由 Linkr Bee 扫描附近的 2.4 GHz 网络。" : "Linkr Bee will scan for nearby 2.4 GHz networks.") : zh
       ? "这会修改 Linkr Bee 自身（不是目标机），通过加密的蓝牙管理通道发送："
       : "This changes Linkr Bee itself (not the target), sent over the encrypted Bluetooth management channel:";
     status.textContent = accessoryChangeSummary(command, lang);

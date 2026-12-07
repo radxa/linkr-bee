@@ -9,12 +9,16 @@ on:
   # Tag-driven project releases call this workflow from release.yml, so the
   # tag does not start a second, competing copy of the firmware and APK builds.
   workflow_call:
+    inputs:
+      source_sha:
+        description: Tagged source commit for a project release
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: build-${{ github.ref }}
+  group: build-${{ inputs.source_sha || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -24,6 +28,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -71,6 +77,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -137,6 +145,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_sha || github.sha }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -264,6 +274,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.source_sha || github.sha }}
           path: app
 
       - name: Set up Python
@@ -447,7 +458,7 @@ jobs:
             "chip": "${{ matrix.chip }}",
             "flash_address": "${{ matrix.flash_address }}",
             "image": "linkr-bee-${{ matrix.slug }}.bin",
-            "git_commit": "${GITHUB_SHA}"
+            "git_commit": "$(git -C "${GITHUB_WORKSPACE}/app" rev-parse HEAD)"
           }
           EOF
           cat > FLASHING.txt <<'EOF'

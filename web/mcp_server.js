@@ -309,7 +309,7 @@ export const MCP_TOOLS = Object.freeze([
   }),
   Object.freeze({
     name: "start_agent_task",
-    description: "Hand a task to the app's resident assistant and return a taskId to poll. The assistant runs with the AI settings saved in the app (a board-stored configuration is used only after the user has loaded it into the app), the board-stored instructions and the app's serial/accessory tools. Approving this call covers the task's ORDINARY serial reads and writes; it is not blanket consent: destructive shell commands, WiFi scans and sensitive changes still ask on the phone per call — bridge/accessory settings, WiFi or other credentials, WebDAV enable, LAN-bridge on/rotate-token, and forgetting the saved board. Tasks run one at a time and are queued; a task can be read with get_agent_task and stopped with cancel_agent_task. There is no hard wall-clock limit by default; pass timeoutMs (up to 24 hours) only when the caller wants a deadline, and remember that cancel_agent_task is the normal way to stop a long task. The assistant's output is model output, not device evidence: verify it with the read tools or the serial log.",
+    description: "Hand a task to the app's resident assistant and return a taskId to poll. The assistant runs with the AI settings saved in the app (a board-stored configuration is used only after the user has loaded it into the app), the board-stored instructions and the app's serial/accessory tools. Approving this call covers the task's ORDINARY serial reads and writes; it is not blanket consent: destructive shell commands, WiFi scans and sensitive changes still ask on the phone per call — bridge/accessory settings, WiFi or other credentials, WebDAV enable, LAN-bridge on/rotate-token, and forgetting the saved board. Tasks run one at a time and are queued; a task can be read with get_agent_task and stopped with cancel_agent_task. The task has no default turn, tool-call or wall-clock limit. After the initial automatic allowance, each further serial command asks on the phone. Set maxTurns or maxTools only for an explicit task budget; pass timeoutMs (up to 24 hours) only when the caller wants a deadline, and remember that cancel_agent_task is the normal way to stop a long task. The assistant's output is model output, not device evidence: verify it with the read tools or the serial log.",
     inputSchema: {
       type: "object",
       properties: {
@@ -317,8 +317,8 @@ export const MCP_TOOLS = Object.freeze([
         context: { type: "string", maxLength: 8000 },
         sessionId: { type: "string", minLength: 1, maxLength: 128, pattern: "^[A-Za-z0-9._:-]+$" },
         newSession: { type: "boolean" },
-        maxTurns: { type: "integer", minimum: 1, maximum: 64 },
-        maxTools: { type: "integer", minimum: 1, maximum: 200 },
+        maxTurns: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
+        maxTools: { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER },
         timeoutMs: { type: "integer", minimum: 0, maximum: 86400000 },
       },
       required: ["request"],

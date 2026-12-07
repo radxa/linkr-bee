@@ -41,6 +41,11 @@ test('the cache is one directory per version and target', () => {
 
 test('the release base is the tag the workflow publishes, and a mirror can replace it', () => {
   assert.equal(releaseBase('0.1.2', {}), 'https://github.com/radxa/linkr-bee/releases/download/linkr-tui-v0.1.2')
+  assert.equal(releaseBase('1.1.5', {}), 'https://github.com/radxa/linkr-bee/releases/download/linkr-tui-v1.1.5')
+  for (const version of ['1.2.0', '1.2.1', '1.10.0', '2.0.0']) {
+    assert.equal(releaseBase(version, {}), `https://github.com/radxa/linkr-bee/releases/download/v${version}`)
+  }
+  assert.equal(releaseBase('1.2.1', { BEE_CLI_REPO: 'example/bee' }), 'https://github.com/example/bee/releases/download/v1.2.1')
   assert.equal(releaseBase('0.1.2', { BEE_CLI_BASE_URL: 'https://mirror.example/bee/' }), 'https://mirror.example/bee')
   assert.equal(releaseBase('9.9.9', { BEE_CLI_BASE_URL: 'file:///srv/bee' }), 'file:///srv/bee')
 })

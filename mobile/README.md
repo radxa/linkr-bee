@@ -205,9 +205,12 @@ cancel ongoing work. The
 journal retains at most 128 Ki UTF-16 code units. Terminal control sequences are
 filtered continuously on receipt, so split packets, pages and buffer eviction do
 not expose control-sequence fragments as diagnostic evidence. Cursors still refer
-to the original UTF-16 offsets. Each question is limited to 32 model turns,
-96 tool calls and 15 minutes. Exhausting an execution budget shows a stop
-notice; a completed answer on the final allowed turn does not. The adapter bounds model context to 24,000
+to the original UTF-16 offsets. Foreground and resident device operations have no default task-wide
+turn, call or time limit. After the initial automatic authorization expires, the
+executor asks for each further serial input within the same task. Local observation,
+bridge diagnostics and approved accessory changes remain available. External web
+lookups have a separate execution bound. Resident callers may request a narrower
+task budget or deadline. The adapter bounds model context to 24,000
 serialized characters by abbreviating older evidence and then replacing complete
 tool exchanges with mechanical history excerpts. It retains the current question,
 marks omitted evidence, and keeps tool calls paired with their results. Excerpts
@@ -229,8 +232,7 @@ Press **Stop** to cancel model requests, pending approvals and unsent input.
 Already transmitted bytes cannot be recalled. To interrupt a running target
 program, use Ctrl-C in the terminal. Sending bytes does not prove a command
 completed; the assistant must inspect subsequent output before claiming success.
-Closing the assistant, backgrounding the app or reaching the time limit also
-cancels its current run. These interruptions preserve the conversation in memory
+Closing the assistant or backgrounding the app also cancels its current run. These interruptions preserve the conversation in memory
 for the next question, after the cancelled run finishes settling. New conversations,
 cleared logs, changed AI configuration and device connection changes reset the
 model context. Switching apps while the Agent is idle also preserves the conversation.
@@ -472,7 +474,7 @@ not count as completion, and exit zero still requires a separate goal check.
 
 `monitor_serial_execution` observes the same execution id for up to 60 seconds,
 including silent periods. It can be called again after an unresolved timeout.
-Each question is bounded by 32 model turns, 96 tool calls and 15 minutes. Stop,
+These passive waits can continue for the duration of a foreground question. Stop,
 backgrounding and disconnect still cancel observation; they do not stop a target
 process or authorize replay. Interactive consoles retain `send_serial_input`.
 

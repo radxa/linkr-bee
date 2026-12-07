@@ -10,14 +10,24 @@
 .agent-choice-option > span { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
 .agent-choice-option strong { font-size: 13px; font-weight: 600; }
 .agent-choice-option small { color: var(--muted); font-size: 12px; line-height: 1.5; }
-.agent-choice-other { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+.agent-choice-other { min-width: 0; color: var(--muted); font-size: 12px; }
+.agent-choice-other summary { align-content: center; min-height: 36px; cursor: pointer; }
+.agent-choice-other summary:hover { color: var(--text); }
+.agent-choice-other summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.agent-choice-draft { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: inherit; }
+.agent-choice-other[open] .agent-choice-draft, .agent-choice-draft:empty { display: none; }
+@media (pointer: coarse) { .agent-choice-other summary { min-height: 44px; } }
 .agent-choice-other textarea { width: 100%; min-width: 0; padding: 8px 10px; border: 1px solid var(--control-edge); border-radius: var(--control-radius); background: var(--control-fill); color: var(--text); font: inherit; resize: vertical; }
 .agent-choice-other textarea:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .agent-choice .agent-actions { flex-wrap: wrap; }
 .agent-choice .btn { min-height: 44px; }
-.agent-choice fieldset:disabled .agent-choice-option { cursor: default; }
+.agent-choice-result { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.agent-choice-result strong, .agent-choice-result small { display: block; }
+.agent-choice-result strong { font-weight: 600; }
+.agent-choice-result small { margin-block-start: 6px; color: var(--muted); font-size: 12px; }
+.agent-choice-result p { margin: 0; }
 @media (max-width: 900px) { .agent-choice-other textarea { font-size: 16px; } }
 /* While a tool is asking, the card is the input surface. Keep Stop available
  * without spending the phone's height on a second composer and message queue. */
-.agent-awaiting-choice :is(#agentQueueControls, #agentUsage, .agent-question, #agentAsk) { display: none; }
+.agent-awaiting-choice :is(#agentQueueControls, #agentUsage, .agent-question, #agentAsk, #agentInputHint) { display: none; }
 .agent-awaiting-choice .agent-form { justify-content: flex-end; }

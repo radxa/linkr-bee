@@ -166,6 +166,7 @@ A completed task carries the assistant's answer as an artifact:
   the phone per call**, through the same in-app card or notification as MCP.
   This applies in every access mode, including fully authorized. The resident run
   is told this authority explicitly; a denial means the action was not executed.
+- Tasks have no default turn or tool-call limit. Set `metadata.maxTurns` or `metadata.maxTools` to request one. When startup authorization expires, subsequent serial commands need individual phone approval within the same task.
 - The assistant still uses the app's executors, evidence rules and
   one-write-at-a-time gate. A second external write tool call while a task is
   active or queued is refused with a clear error.

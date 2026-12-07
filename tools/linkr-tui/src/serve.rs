@@ -226,6 +226,7 @@ pub const OPERATIONS: &[&str] = &[
     "exec",
     "send",
     "watch",
+    "terminal-replies",
     "resize",
     "loopback-test",
     "state",
@@ -303,7 +304,7 @@ fn is_ble_only(op: &str) -> bool {
 /// Whether this operation needs a link at all — the name-shaped twin of
 /// [`needs_link`], kept beside the list it filters.
 fn needs_a_link(op: &str) -> bool {
-    !matches!(op, "state" | "quit")
+    !matches!(op, "state" | "quit" | "terminal-replies")
 }
 
 /// Run the resident session until its input ends or it is told to stop.
@@ -426,13 +427,26 @@ enum Action {
     /// One command on the target, with the terms the request set.
     Exec(Run),
     /// Raw bytes typed at the console, sent as they are.
-    Send { data: String },
+    Send {
+        data: String,
+    },
     /// Turn the console's push stream on or off.
-    Watch { on: bool },
+    Watch {
+        on: bool,
+    },
+    TerminalReplies {
+        on: bool,
+    },
     /// Tell the target how big the caller's terminal is.
-    Resize { cols: u16, rows: u16 },
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
     /// The wire test, with its payload and its window.
-    Loopback { data: String, timeout: Duration },
+    Loopback {
+        data: String,
+        timeout: Duration,
+    },
     /// What the session and its link are doing.
     State,
     /// Hang up and leave.
@@ -445,7 +459,10 @@ enum Action {
 /// board is off asks this to find out that it is, and an answer that
 /// required a board would be no answer.
 fn needs_link(action: &Action) -> bool {
-    !matches!(action, Action::State | Action::Quit | Action::Watch { .. })
+    !matches!(
+        action,
+        Action::State | Action::Quit | Action::Watch { .. } | Action::TerminalReplies { .. }
+    )
 }
 
 /// Make sure there is a link before a request that needs one.
@@ -544,6 +561,15 @@ fn handle(
             }
             0
         }
+        Action::TerminalReplies { on } => {
+            app.terminal_replies_enabled = on;
+            cli::report(
+                format,
+                "terminal-replies",
+                true,
+                if on { "on" } else { "off" },
+            )
+        }
         Action::Resize { cols, rows } => {
             let geometry = resize(app, cols, rows);
             match format {
@@ -587,6 +613,7 @@ fn handle(
 fn resize(app: &mut App, cols: u16, rows: u16) -> Geometry {
     app.geometry.set_size(cols, rows);
     let geometry = app.geometry.geometry();
+    app.terminal.set_size(geometry.cols, geometry.rows);
     if app.control_readonly() {
         return geometry;
     }
@@ -667,7 +694,7 @@ fn accepted_fields(op: &str) -> Option<&'static [&'static str]> {
         "ble-name" => Some(&["name", "default"]),
         "exec" => Some(&["cmd", "timeout_ms", "idle_ms", "retry"]),
         "send" => Some(&["data"]),
-        "watch" => Some(&["on"]),
+        "watch" | "terminal-replies" => Some(&["on"]),
         "resize" => Some(&["cols", "rows"]),
         "loopback-test" => Some(&["data", "timeout_ms"]),
         _ => None,
@@ -852,11 +879,13 @@ fn action_for(request: &Request) -> Result<Action, String> {
         }
         // The console as it arrives: armed by name, one field, a mode rather
         // than a question.
-        "watch" => {
+        "watch" | "terminal-replies" => {
             return match request.value("on") {
+                Some(Value::Bool(on)) if request.op == "terminal-replies" => {
+                    Ok(Action::TerminalReplies { on: *on })
+                }
                 Some(Value::Bool(on)) => Ok(Action::Watch { on: *on }),
-                Some(_) => Err("watch wants \"on\": true or false".to_string()),
-                None => Err("watch wants \"on\": true or false".to_string()),
+                _ => Err(format!("{} wants \"on\": true or false", request.op)),
             }
         }
         "resize" => {
@@ -1579,8 +1608,11 @@ mod tests {
             }
         }
 
-        // A session with nothing to dial can only ever answer these two.
-        assert_eq!(operations_for(None), vec!["state", "quit"]);
+        // Session-local operations remain available without a dial.
+        assert_eq!(
+            operations_for(None),
+            vec!["terminal-replies", "state", "quit"]
+        );
 
         // While the build's own list — what `--capabilities` answers — is
         // untouched by any of it: it is a claim about the program, not about
@@ -1616,7 +1648,7 @@ mod tests {
             operations_json(),
             "[\"info\",\"uart\",\"wifi\",\"wifi-off\",\"wifi-scan\",\"webdav\",\
              \"webdav-off\",\"ble-name\",\"lan\",\"bonds\",\"bond-label\",\
-             \"bond-remove\",\"exec\",\"send\",\"watch\",\"resize\",\
+             \"bond-remove\",\"exec\",\"send\",\"watch\",\"terminal-replies\",\"resize\",\
              \"loopback-test\",\"state\",\"quit\"]"
         );
     }

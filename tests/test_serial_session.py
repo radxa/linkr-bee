@@ -62,7 +62,7 @@ static bool dispatch_aux(const void *conn, const char *body, uint32_t queued) {
         cls.binary = path / "session-test"
         subprocess.run([
             *shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-D_GNU_SOURCE",
-            "-Wall", "-Wextra", "-Werror", "-pthread", "-DCONFIG_BT_MAX_CONN=2",
+            "-Wall", "-Wextra", "-Werror", "-pthread", "-DCONFIG_LINKR_BLE_BRIDGE_MAX_PEERS=2",
             "-DCONFIG_LINKR_BLE_BRIDGE_SESSION_IDLE_MS=3000",
             "-I", str(path), "-I", str(ROOT / "src"), str(ROOT / "src/serial_session.c"),
             str(ROOT / "tests/serial_session_harness.c"), "-o", str(cls.binary),

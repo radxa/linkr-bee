@@ -155,7 +155,7 @@ async function waitForState(agent, taskId, states, timeoutMs = 2000) {
 test("arguments and readiness are validated before a task is queued", async () => {
   for (const args of [null, {}, { request: "   " }, { request: "x".repeat(12001) },
     { request: "ok", sessionId: "bad id" }, { request: "ok", maxTurns: 0 },
-    { request: "ok", maxTools: 999 }, { request: "ok", timeoutMs: -1 },
+    { request: "ok", maxTools: Number.MAX_SAFE_INTEGER + 1 }, { request: "ok", timeoutMs: -1 },
     { request: "ok", timeoutMs: 86400001 }]) {
     assert.throws(() => validateResidentTaskArgs(args), /object|request|sessionId|maxTurns|maxTools|timeoutMs/);
   }
@@ -193,6 +193,28 @@ test("a task runs with an already-approved device and records result, tools and 
   assert.equal(harness.approvals.length, 0);
   /* board instructions are read once per session. */
   assert.equal(harness.readPrompts.length, 1);
+});
+
+test("resident task budgets are opt-in and larger caller budgets are accepted", () => {
+  assert.equal(validateResidentTaskArgs({request: "Observe"}).maxTurns, undefined);
+  assert.equal(validateResidentTaskArgs({request: "Observe"}).maxTools, undefined);
+  const args = validateResidentTaskArgs({request: "Observe", maxTurns: 128, maxTools: 999});
+  assert.equal(args.maxTurns, 128);
+  assert.equal(args.maxTools, 999);
+});
+
+test("an ordinary resident command after startup consent needs fresh phone approval for each send", async () => {
+  let count = 0;
+  const h = build({ decide: async () => ({approved: ++count === 1}) });
+  const {device} = await completedOptions(h);
+  const args = { text: "date", appendEnter: true };
+  await device.executeWithApproval(args);
+  assert.equal(h.approvals.length, 1);
+  assert.deepEqual(h.approvals[0].args, args);
+  assert.equal(h.calls[0].options.approvalInputState.sessionId, 7);
+  await assert.rejects(device.executeWithApproval(args), /denied/);
+  assert.equal(h.approvals.length, 2);
+  assert.equal(h.calls.length, 1);
 });
 
 test("tasks are serialized and queued", async () => {
@@ -602,7 +624,7 @@ test("approval summaries follow the app's language", async () => {
   const task = agent.startTask({ request: "检查目标" });
   await waitForState(agent, task.taskId, ["completed"]);
   await created[0].device.execute({ text: "rm -rf /", appendEnter: true });
-  assert.match(approvals[0].summary, /向目标串口发送敏感命令/);
+  assert.match(approvals[0].summary, /向目标串口发送命令/);
   await created[0].accessory.change({ action: "set-wifi", args: { action: "connect", ssid: "Bench", password: "hunter2" } });
   assert.match(approvals[1].summary, /让配件连接 WiFi/);
   assert.equal(JSON.stringify(approvals[1]).includes("hunter2"), false);

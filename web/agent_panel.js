@@ -13,7 +13,7 @@ import { clearSession, loadSession, saveSession } from "./agent_session.js";
 import { addUsage, emptyUsage, estimateCost, formatCost, formatTokens, loadPricing } from "./agent_usage.js";
 import { buildTaskReport } from "./agent_report.js";
 import { createAgentActivity } from "./agent_activity.js";
-import { requestAgentChoice } from "./agent_choices.js";
+import { renderChoiceResult, requestAgentChoice } from "./agent_choices.js";
 import { checkpointForTask } from "./agent_task_state.js";
 
 /* Smallest usable picker height. The list scrolls, so staying clear of the
@@ -29,6 +29,8 @@ const labels = {
   inputHint: ["Enter 发送 · Shift+Enter 换行", "Enter to send · Shift+Enter for newline"],
   inputBusyHint: ["Enter 排队 · Shift+Enter 换行", "Enter to queue · Shift+Enter for newline"],
   ask_user: ["等待你的选择", "Awaiting your choice"],
+  choiceTitle: ["选择问题", "Question"],
+  jumpLatest: ["回到最新", "Jump to latest"],
   residentBusy: ["常驻任务执行中；停止会取消当前及排队任务。", "Resident task in progress. Stop cancels active and queued tasks."],
 
   history: ["任务记录与设备", "Tasks and device"], refreshProfile: ["探测设备", "Probe device"],
@@ -66,6 +68,7 @@ const labels = {
   "help-auto": ["识别到 Shell 提示符时自动执行低风险查询，其余输入需确认；破坏性命令在任何档位都需确认。", "Low-risk queries run at a recognized shell prompt; other input needs approval. Destructive commands need approval in every mode."],
   "help-manual": ["AI 提出命令建议；点击发送后才会输入到被控机。", "AI proposes commands; click Send to enter them on the target."],
   modeChanged: ["档位已切换，对话已保留。本轮已停止，待确认输入已取消；已发送的输入无法撤回。请继续提问。", "Mode changed; conversation retained. This run stopped and pending input was cancelled; sent input cannot be recalled. Ask again to continue."],
+  modeChangedIdle: ["已切换档位，可接着当前对话提问。", "Mode changed. You can continue this conversation."],
   automatic: ["自动发送到当前被控机（控制字符已转义）：", "Automatically sending to the target (control characters escaped):"],
   send: ["发送", "Send"], stop: ["停止", "Stop"], clear: ["新对话", "New chat"], close: ["退出", "Exit"],
   shortcuts: ["聚焦：{focus} · Enter 发送 · Shift+Enter 换行 · {send} 补充本轮", "Focus: {focus} · Enter to send · Shift+Enter for newline · {send} to steer a running task"],
@@ -77,7 +80,6 @@ const labels = {
   approve: ["发送", "Send"], reject: ["拒绝", "Reject"], approval: ["确认发送到当前被控机（控制字符已转义）：", "Send to the current target? (Control characters are escaped.)"],
   stopped: ["已停止。已发送的串口输入无法撤回；如需中断被控机上的程序，请在终端发送 Ctrl-C。", "Stopped. Already sent input cannot be recalled; use Ctrl-C in the terminal to interrupt the target program."],
   changed: ["设备连接已改变，助手已停止。新连接将使用独立的日志和对话。", "Connection changed; assistant stopped. A new connection uses separate logs and conversation."],
-  limit: ["已达到本轮排查步数上限，可以补充信息后继续提问。", "Diagnostic step limit reached. Add information or ask a follow-up."],
   error: ["请求失败：", "Request failed: "],
   endpointUnreachable: ["模型端点没有响应浏览器请求。确认地址可达；浏览器直连还要求端点允许当前来源（CORS），云端服务通常需要自建代理。", "The model endpoint did not answer a browser request. Check that it is reachable; a direct browser call also requires the endpoint to allow this origin (CORS), and hosted providers usually need a proxy."],
   working: ["处理中…", "Working…"], noOutput: ["暂无新的串口输出。", "No new serial output."],
@@ -99,7 +101,7 @@ const labels = {
   "observation-interrupted": ["连接或终端输入已变化，已停止关联后续输出。", "Connection or terminal input changed; subsequent output is no longer attributed to this action."],
   verificationNeeded: ["命令已结束，目标结果仍需验证", "Command completed; verify the intended result"],
   sessionRestored: ["已恢复上次对话；历史内容未经核实，操作前请重新读取设备状态。", "Restored the previous conversation. The history is unverified: re-read the device state before acting."],
-  fullAutoExpired: ["Full Auto 已到时并回退到 Auto，后续命令需要确认。", "Full Auto reached its time limit and reverted to Auto; later commands need approval."],
+  fullAutoExpired: ["Full Auto 已到期，执行档位已切回 Auto。", "Full Auto expired. The execution mode is now Auto."],
   fullAutoReconnected: ["设备已重新连接，执行档位已从 Full Auto 回到 Auto。低风险查询仍会自动执行，其他命令按当前规则确认。", "Device reconnected; execution mode changed from Full Auto to Auto. Low-risk queries still run automatically; other commands follow the current approval rules."],
   policyTitle: ["本机命令策略", "Command policy for this device"],
   policyNote: ["只保存在本机，不进入模型请求，也不会出现在导出的报告里。「总是询问」在包括 Full Auto 在内的所有档位都要求确认；「已预先批准」只对完全相同的命令在 Auto 档免确认。", "Kept on this device only: never part of a model request and never written to an exported report. \"Always ask\" requires approval in every mode including Full Auto; \"pre-approved\" skips the click in Auto mode for an exactly identical command."],
@@ -107,7 +109,7 @@ const labels = {
   policyAllow: ["已预先批准（每行一条完整命令）", "Pre-approved (one full command per line)"],
   policySave: ["保存策略", "Save policy"],
   policySaved: ["已保存到本机。", "Saved on this device."],
-  usageTokens: ["本轮 token", "Tokens this conversation"],
+  usageTokens: ["本次对话 token", "Tokens this conversation"],
   usageCost: ["估算费用", "Estimated cost"],
   usageNoPrice: ["未配置费率", "Prices not set"],
   notesTitle: ["设备笔记（跨连接保留）", "Device notes (kept across reconnects)"],
@@ -124,7 +126,11 @@ const labels = {
   "verify-observed": ["仅测量，未校验", "Measured only, not verified"],
   verifyObservedNote: ["没有提供预期值，这只是测量结果，不构成校验。", "No expectation was supplied: this is a measurement, not a verification."],
   verifyIndeterminateNote: ["目标机没能给出答案，不能据此认定成功或失败。", "The target could not answer; this establishes neither outcome."],
-  evidence: ["后续串口输出：", "Subsequent serial output:"], truncated: ["输出已截断。", "Output truncated."],
+  evidence: ["后续串口输出：", "Subsequent serial output:"],
+  moreOutput: ["查看剩余内容", "Show remaining text"],
+  partialEvidence: ["本次记录只包含部分输出。可在串口终端查看仍保留的日志。", "This record contains part of the output. The serial terminal shows the retained log."],
+  missingHistory: ["部分早期串口日志已移出缓冲区。", "Some earlier serial logs are no longer in the buffer."],
+  moreMatches: ["匹配超过 12 条，仅列出前 12 条。", "More than 12 matches found. Showing the first 12."],
   connected: ["已连接", "Connected"], disconnected: ["未连接", "Disconnected"],
   probe_download_tools: ["探测目标机下载工具", "Probe download tools"],
   download_to_target: ["下载到目标机", "Download to target"],
@@ -204,13 +210,14 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       </details>
       <div class="agent-actions"><button class="btn" type="button" id="agentProbe" data-ai="refreshProfile"></button><button class="btn" type="button" id="agentExport" data-ai="exportReport"></button><button class="btn" type="button" id="agentForget" data-ai="forgetTasks"></button></div>
       <div id="agentTasks"></div><p id="agentStorageError" role="status"></p></details>
-    <div id="agentMessages" class="agent-messages" role="log" aria-live="polite"><p class="agent-empty" data-ai="empty"></p></div>
+    <div id="agentMessages" class="agent-messages" role="log" aria-live="polite" tabindex="-1"><p class="agent-empty" data-ai="empty"></p></div>
     <p id="agentResidentStatus" class="agent-status" role="status" hidden></p>
     <p id="agentStatus" class="agent-status" role="status"></p>
-    <p id="agentUsage" class="agent-usage" role="status"></p>
+    <div class="agent-transcript-footer"><p id="agentUsage" class="agent-usage" role="status"></p>
+      <button type="button" class="btn" id="agentJumpLatest" aria-controls="agentMessages" data-ai="jumpLatest" hidden></button></div>
     <div id="agentQueueControls" class="agent-queue-controls" hidden>
-      <details class="agent-queue-help"><summary data-ai="queueTitle"></summary><p data-ai="queueHelp"></p></details>
-      <div class="agent-actions"><button class="btn" type="button" id="agentSteer" data-ai="steer"></button><button class="btn" type="button" id="agentFollowUp" data-ai="followUp"></button></div>
+      <details class="agent-queue-help" id="agentQueueHelp"><summary data-ai="queueTitle"></summary><p data-ai="queueHelp"></p></details>
+      <div class="agent-actions" id="agentQueueActions"><button class="btn" type="button" id="agentSteer" data-ai="steer"></button><button class="btn" type="button" id="agentFollowUp" data-ai="followUp"></button></div>
       <div id="agentQueue" role="status"></div><button class="btn" type="button" id="agentClearQueue" data-ai="clearQueue" hidden></button>
     </div>
     <form id="agentForm" class="agent-form"><label class="agent-question"><span data-ai="question"></span>
@@ -228,6 +235,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
   button.setAttribute("aria-pressed", "false");
   const $ = (id) => dialog.querySelector(`#${id}`);
   const messages = $("agentMessages");
+  const jumpLatest = $("agentJumpLatest");
   /* A reader who is looking at the end of the transcript wants the next tool row
    * in view; one who scrolled back up is reading history and must not be dragged
    * down. The flag is sticky because growing content does not fire a scroll event:
@@ -235,12 +243,23 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
    * row that just pushed the view there. 64px covers the pixels a render adds. */
   const nearBottom = () => messages.scrollHeight - messages.scrollTop - messages.clientHeight < 64;
   let followBottom = true;
+  function scrollToLatest() {
+    followBottom = true;
+    jumpLatest.hidden = true;
+    messages.scrollTop = messages.scrollHeight;
+  }
   const keepBottom = () => {
     if (!followBottom && !nearBottom()) return;
-    messages.scrollTop = messages.scrollHeight;
-    followBottom = true;
+    scrollToLatest();
   };
-  messages.addEventListener("scroll", () => { followBottom = nearBottom(); }, { passive: true });
+  messages.addEventListener("scroll", () => {
+    followBottom = nearBottom();
+    jumpLatest.hidden = followBottom;
+  }, { passive: true });
+  jumpLatest.addEventListener("click", () => {
+    messages.focus({preventScroll: true});
+    scrollToLatest();
+  });
   const activity = createAgentActivity({messages, text, onChange: keepBottom});
   const reasoningBlocks = new Map();
   const modeButton = $("agentModeButton");
@@ -288,6 +307,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     /* Full Auto ended by itself: say so, because the next command will need a
      * click and the user should know why. */
     onModeTimeout: () => {
+      runner?.fullAutoExpired();
       executionMode = device.mode;
       refreshLang();
       $("agentStatus").textContent = text("fullAutoExpired");
@@ -315,7 +335,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
    * page, and prices are display-only so editing them never stops a run. */
   function renderUsage() {
     const el = $("agentUsage");
-    if (!conversationUsage.messages) { el.textContent = ""; return; }
+    if (!conversationUsage.totalTokens) { el.textContent = ""; return; }
     const cost = estimateCost(conversationUsage, loadPricing(localStorage));
     el.textContent = [
       `${text("usageTokens")} ${formatTokens(conversationUsage.totalTokens)}`,
@@ -357,6 +377,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     restoredMessages = session?.messages?.length ? session.messages : null;
     activity.reset();
     messages.replaceChildren();
+    scrollToLatest();
     if (!session) {
       const empty = document.createElement("p");
       empty.className = "agent-empty";
@@ -364,7 +385,10 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       messages.append(empty);
       return;
     }
-    for (const entry of session.display) addMessage(entry.role, entry.text, {process:entry.kind === "activity"});
+    for (const entry of session.display) {
+      if (entry.role === "ask_user") renderChoiceResult(addMessage("ask_user"), entry, getLang());
+      else addMessage(entry.role, entry.text, {process:entry.kind === "activity"});
+    }
     activity.finish();
     const note = document.createElement("p");
     note.className = "agent-note";
@@ -540,7 +564,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     const row = document.createElement("section");
     row.className = `agent-message agent-${role}`;
     const label = document.createElement("b");
-    label.textContent = text(process ? "processNote" : role);
+    label.textContent = text(process ? "processNote" : role === "ask_user" ? "choiceTitle" : role);
     const body = document.createElement("div");
     body.className = "agent-message-text";
     if (role === "assistant") renderAssistantMarkdown(body, content);
@@ -580,13 +604,19 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     modeButton.disabled = residentBusy;
     for (const option of modeOptions) option.disabled = residentBusy;
   }
+  function syncQueueControls() {
+    const hasDraft = Boolean($("agentQuestion").value.trim());
+    const hasQueued = !$("agentClearQueue").hidden;
+    $("agentQueueControls").hidden = !busy || stopping || (!hasDraft && !hasQueued);
+    $("agentQueueHelp").hidden = $("agentQueueActions").hidden = !hasDraft;
+  }
   function setBusy(value) {
     busy = value;
     if (value) stopping = false;
     if (!value) activity.finish(currentTask?.status === "failed" ? "error" : currentTask?.status === "interrupted" ? "interrupted" : "done");
     refreshHistory();
     refreshActivity();
-    $("agentQueueControls").hidden = !value;
+    syncQueueControls();
     $("agentSteer").disabled = $("agentFollowUp").disabled = true;
     $("agentStatus").textContent = value ? text("thinking") : "";
   }
@@ -604,13 +634,15 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     runner?.abort();
     $("agentQueue").textContent = '';
     $("agentClearQueue").hidden = true;
+    syncQueueControls();
     $("agentSteer").disabled = $("agentFollowUp").disabled = true;
     bindingController?.abort();
     device.cancel();
     if (!preserveConversation) { runner = null; fingerprint = ""; }
     activeInputRow = null;
     toolRows.clear();
-    if (reason && (busy || reason === "modeChanged")) addMessage("assistant", text(reason));
+    if (reason && busy) addMessage("assistant", text(reason));
+    else if (reason === "modeChanged" && displayTranscript.length) $("agentStatus").textContent = text("modeChangedIdle");
     // The active prompt's finally block unlocks the UI once Pi settles.
   }
   function renderExecution(record) {
@@ -655,10 +687,10 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       download.textContent = `${text("download_to_target")} · ${record.download.path}\n${record.download.downloader} · ${record.download.status || "in progress"}\n${record.download.bytes ?? "?"} bytes · SHA-256: ${record.download.sha256 || "pending"}\nExpected SHA-256: ${record.download.expectedSha256 || "not provided (computed only)"}`;
       body.append(download);
     }
-    if (record.evidence) {
+    if (record.evidence || record.evidenceTruncated) {
       const log = document.createElement("details"), summary = document.createElement("summary"), output = document.createElement("pre");
       log.className = "agent-execution-evidence"; log.open = expanded; summary.textContent = text("logs");
-      output.textContent = record.evidence.slice(-4000) + (record.evidenceTruncated ? "\n" + text("truncated") : "");
+      output.textContent = [record.evidenceTruncated && text("partialEvidence"), record.evidence].filter(Boolean).join("\n");
       log.append(summary,output); body.append(log);
     }
     let actions = body.parentElement.querySelector(".agent-actions");
@@ -727,6 +759,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     }, 100);
   }
   function clearConversation() {
+    $("agentStatus").textContent = "";
     conversationUsage = emptyUsage();
     renderUsage();
     displayTranscript = [];
@@ -740,10 +773,12 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     executionRows.clear();
     activity.reset();
     messages.replaceChildren();
+    scrollToLatest();
     refreshMode();
   }
   function onEvent(event, expectedVersion) {
     if (version !== expectedVersion) return;
+
     if (event.type === 'task_checkpoint' && currentTask) {
       currentTask.checkpoint = event.checkpoint;
       scheduleTaskSave();
@@ -761,6 +796,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     if(event.type==='input_queue_changed') {
       $("agentQueue").textContent=event.items.map(item=>`${text(item.kind)}: ${item.text}`).join('\n');
       $("agentClearQueue").hidden=!event.items.length;
+      syncQueueControls();
     }
     if(event.type==='queued_input_consumed') {
       addMessage('user',event.item.text);
@@ -773,6 +809,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       }
       const said = (event.message.content || []).filter(part => part.type === "text").map(part => part.text).join("\n").trim();
       const process = (event.message.content || []).some(part => part.type === "toolCall");
+
       for (const [index, part] of (event.message.content || []).entries()) {
         if (part.type === "thinking" && !part.redacted && part.thinking) {
           if (!reasoningBlocks.has(index)) reasoningBlocks.set(index, activity.thinking());
@@ -826,25 +863,27 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
             value.results?.length ? value.results.map(item => `${item.title}\n${item.url}`).join("\n\n") : text("noMatches"),
             ...(value.warnings || []), text("docsNavigation"),
           ].filter(Boolean).join("\n");
-          if (event.toolName === "read_web_page") preview = [value.title, value.url, value.text?.slice(0, 1600),
+          if (event.toolName === "read_web_page") preview = [value.title, value.url,
             Number.isInteger(value.offset) && `${text('readRange')}: ${value.offset}–${value.nextOffset} / ${value.totalCharacters}`,
             value.matchFound === false && text('noMatches'),
-            (value.truncated || value.text?.length > 1600) && text("truncated")].filter(Boolean).join("\n");
+            value.text].filter(Boolean).join("\n");
           if (event.toolName === "search_serial_log") preview = [
             `${text('readRange')}: ${value.start}–${value.cursor} / ${value.latestCursor}`,
+            value.truncated && text('missingHistory'), value.moreMatches && text('moreMatches'),
             value.matches?.length ? value.matches.map(m=>m.excerpt).join('\n…\n') : text('noMatches'),
-            (value.truncated || value.moreMatches) && text('truncated'),
           ].filter(Boolean).join('\n');
           if (event.toolName === "read_serial_log" || event.toolName === "wait_for_serial_output") preview = [
-            value.waitStatus && text(`wait-${value.waitStatus}`), value.text || text("noOutput"),
+            value.waitStatus && text(`wait-${value.waitStatus}`), value.truncated && text('missingHistory'),
+            value.hasMore && `${text('readRange')}: ${value.start}–${value.cursor} / ${value.latestCursor}`,
+            value.text || text("noOutput"),
           ].filter(Boolean).join("\n");
           if (event.toolName === "send_serial_input") preview = text("delivered");
           if (event.toolName === "get_device_status") preview = [text(value.connected ? "connected" : "disconnected"), value.device, value.transport?.toUpperCase(), value.uart, text(`console-${value.console?.kind || "unknown"}`)].filter(Boolean).join(" · ");
           if (["inspect_serial_execution", "monitor_serial_execution"].includes(event.toolName)) preview = [
             value.executionStatus === "completed" && `Exit code: ${value.exitCode} · ${text("verificationNeeded")}`,
             value.delivery === "sent" ? text("delivered") : text("deliveryUnknown"),
-            text(`observation-${value.observation}`), value.waitStatus && text(`wait-${value.waitStatus}`), value.evidence?.slice(-1600),
-            (value.evidenceTruncated || value.evidence?.length > 1600) && text("truncated"),
+            text(`observation-${value.observation}`), value.waitStatus && text(`wait-${value.waitStatus}`),
+            value.evidenceTruncated && text("partialEvidence"), value.evidence,
           ].filter(Boolean).join("\n");
           /* A verification result leads with the verdict, because that is the
            * one thing on this row the model did not decide. The rest of the line
@@ -869,7 +908,23 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
         } catch { /* Tool errors can be plain text. */ }
       }
       const body = toolRows.get(event.toolCallId) || addMessage(event.toolName);
-      if (!body.dataset.execution && !body.dataset.download && !body.dataset.choice) body.textContent = preview.slice(0, 2000) + (preview.length > 2000 ? "…" : "");
+      if (!body.dataset.execution && !body.dataset.download && !body.dataset.choice) {
+        // Keep tool output as text, including anything revealed by the disclosure.
+        if (preview.length <= 2000) {
+          body.textContent = preview;
+        } else {
+          const lineBreak = preview.lastIndexOf("\n", 1999);
+          let end = lineBreak >= 1800 ? lineBreak + 1 : 2000;
+          if (/[\uD800-\uDBFF]/.test(preview.charAt(end - 1))) end--;
+          body.textContent = preview.slice(0, end);
+          const more = document.createElement("details");
+          more.className = "agent-output-more";
+          const summary = document.createElement("summary");
+          summary.textContent = text("moreOutput");
+          more.append(summary, document.createTextNode(preview.slice(end)));
+          body.append(more);
+        }
+      }
       if (event.isError) activity.reveal(body, {error:true});
       /* The result text replaced the "working" placeholder in a row that is
        * already on screen: nothing else would move the view to it. */
@@ -922,6 +977,15 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   });
 
+  async function approveAccessoryTool(id, tool, command, signal) {
+    const body = toolRows.get(id) || addMessage(tool);
+    body.textContent = "";
+    const approval = requestAccessoryApproval({ container: body, command, lang: getLang(), signal });
+    activity.reveal(body);
+    await approval;
+    signal?.throwIfAborted();
+  }
+
   $("agentForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const question = $("agentQuestion").value.trim();
@@ -938,7 +1002,6 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     $("agentQuestion").value = "";
     resizeQuestion();
     const runVersion = version;
-    const timer = setTimeout(() => stop("stopped"), 900000);
     try {
       // Only explicitly saved configuration is used for model requests.
       const nextFingerprint = JSON.stringify(config);
@@ -948,23 +1011,22 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
         const customInstructions = readBoardPrompt
           ? await readBoardPrompt().catch(() => "")
           : "";
-        runner = await createSerialAgent({ config, device, customInstructions,
+        runner = await createSerialAgent({ config, device, customInstructions, foreground: true,
           /* Accessory changes go through the same tool row: the card asks for
            * one explicit approval and the executed command is then shown as
            * evidence by the generic tool-result path. */
           accessory: accessory && {
             capability: () => accessory.capability(),
             diagnostics: ({signal}) => accessory.diagnostics({signal}),
-            scan: ({signal}) => accessory.scan({signal}),
+            scan: async ({id, signal}) => {
+              await approveAccessoryTool(id, "wifi_scan", "@w scan", signal);
+              return accessory.scan({signal});
+            },
             change: async ({id, action, args, signal}) => {
               const capability = accessory.capability();
               if (!capability.available) throw new Error(capability.reason);
               const command = accessory.command(action, args);
-              const body = toolRows.get(id) || addMessage(`accessory_${action}`);
-              body.textContent = "";
-              const approval = requestAccessoryApproval({ container: body, command, lang: getLang(), signal });
-              activity.reveal(body);
-              await approval;
+              await approveAccessoryTool(id, `accessory_${action}`, command, signal);
               return accessory.execute({ action, args, command, signal });
             },
           },
@@ -975,7 +1037,13 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
             awaitingChoice = true; peekWhileChoosing = false;
             dialog.classList.add("agent-awaiting-choice");
             syncLayout();
-            const pending = requestAgentChoice({container: body, ...question, signal, lang: getLang()});
+            const pending = requestAgentChoice({container: body, ...question, signal, lang: getLang(),
+              onSettled: entry => {
+                if (entry.status === "cancelled") return;
+                displayTranscript.push(entry);
+                scheduleSessionSave();
+              },
+            });
             requestAnimationFrame(() => {
               if (awaitingChoice && body.isConnected) {
                 messages.scrollTop += body.parentElement.getBoundingClientRect().top - messages.getBoundingClientRect().top;
@@ -985,7 +1053,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
             finally {
               awaitingChoice = false; dialog.classList.remove("agent-awaiting-choice");
               syncLayout();
-              if (busy) $("agentStatus").textContent = text("thinking");
+              if (busy && !signal?.aborted) $("agentStatus").textContent = text("thinking");
             }
           },
           restoredMessages,
@@ -1012,7 +1080,6 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       scheduleSessionSave();
       const outcome = await runner.prompt(question, {recovery:restored});
       if (currentTask?.status === "running") currentTask.status = outcome.limitReached || outcome.unresolvedExecutions || currentTask.plan?.some(s=>s.status!=='completed') ? "interrupted" : "answered";
-      if (outcome.limitReached && version === runVersion) addMessage("assistant", text("limit"));
     } catch (error) {
       if (currentTask?.status === "running") currentTask.status = "failed";
       if (version === runVersion) {
@@ -1023,7 +1090,6 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     } finally {
       if (currentTask && runner?.checkpoint) currentTask.checkpoint = runner.checkpoint();
       persistTask();
-      clearTimeout(timer);
       setBusy(false);
     }
   });
@@ -1041,6 +1107,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     const input = $("agentQuestion");
     input.style.height = "44px";
     input.style.height = `${Math.min(100, Math.max(44, input.scrollHeight + 2))}px`;
+    syncQueueControls();
   }
   $("agentQuestion").addEventListener("input", resizeQuestion);
   function queueInput(kind) {
