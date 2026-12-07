@@ -25,7 +25,7 @@ struct peer_packet { uint32_t generation; uint16_t len; uint8_t data[PAYLOAD_SIZ
  * UART-to-BLE thread) and the consumer (each peer's tx thread) are all thread
  * context. Kept as a separate array because GCC refuses a section attribute
  * on a struct member. */
-static char peer_storage[CONFIG_BT_MAX_CONN][PEER_STORAGE_SIZE]
+static char peer_storage[CONFIG_LINKR_BLE_BRIDGE_MAX_PEERS][PEER_STORAGE_SIZE]
 	__aligned(4) LINKR_EXT_RAM_BSS;
 static struct {
 	struct bt_conn *conn;
@@ -33,9 +33,9 @@ static struct {
 	uint32_t generation;
 	struct k_msgq queue;
 	struct k_thread thread;
-} peers[CONFIG_BT_MAX_CONN];
+} peers[CONFIG_LINKR_BLE_BRIDGE_MAX_PEERS];
 K_MUTEX_DEFINE(peers_lock);
-K_THREAD_STACK_ARRAY_DEFINE(peer_stacks, CONFIG_BT_MAX_CONN, 2048);
+K_THREAD_STACK_ARRAY_DEFINE(peer_stacks, CONFIG_LINKR_BLE_BRIDGE_MAX_PEERS, 2048);
 
 /* Bytes the peer output queues refused because a host was slower than the
  * bridge UART. A burst larger than QUEUE_DEPTH * PAYLOAD_SIZE used to tear the
@@ -113,7 +113,13 @@ int linkr_ble_peer_connected(struct bt_conn *conn)
 	int err = linkr_session_open(conn, LINKR_SESSION_BLE);
 	if (err) return err;
 	k_mutex_lock(&peers_lock, K_FOREVER);
-	size_t i = bt_conn_index(conn);
+	size_t i = 0;
+	while (i < ARRAY_SIZE(peers) && peers[i].conn != NULL) i++;
+	if (i == ARRAY_SIZE(peers)) {
+		k_mutex_unlock(&peers_lock);
+		linkr_session_close(conn);
+		return -ENOMEM;
+	}
 	k_msgq_purge(&peers[i].queue);
 	peers[i].conn = bt_conn_ref(conn);
 	peers[i].generation++;
@@ -127,13 +133,14 @@ bool linkr_ble_peer_disconnected(struct bt_conn *conn)
 	bool attached = false;
 	linkr_session_close(conn);
 	k_mutex_lock(&peers_lock, K_FOREVER);
-	size_t i = bt_conn_index(conn);
-	if (peers[i].conn == conn) {
+	for (size_t i = 0; i < ARRAY_SIZE(peers); i++) {
+		if (peers[i].conn != conn) continue;
 		attached = true;
 		bt_conn_unref(peers[i].conn);
 		peers[i].conn = NULL;
 		peers[i].closing = true;
 		k_msgq_purge(&peers[i].queue);
+		break;
 	}
 	k_mutex_unlock(&peers_lock);
 	return attached;

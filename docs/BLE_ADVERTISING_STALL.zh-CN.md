@@ -60,9 +60,9 @@ stop/start 刷新期间），`bt_le_adv_start()` 必然 `-ENOMEM`；若那个瞬
 
 ## 4. 诊断方法：把计数暴露出来
 
-`main.c` 里加了两个探针，均可通过 `@info` 读取：
+`main.c` 里加了两个探针，可通过 BLE 管理命令 `@i? ble` 读取（例如 `python3 tools/linkr_ble_terminal.py --cmd '@i? ble' --no-terminal`）：
 
-    @info sys uptime_ms=... links=1 security=2 conns=2 up=1 ghost=1 events=1
+    @info ble links=1 conns=2 up=1 ghost=1 events=1
 
 | 字段 | 含义 |
 |---|---|
@@ -71,6 +71,8 @@ stop/start 刷新期间），`bt_le_adv_start()` 必然 `-ENOMEM`；若那个瞬
 | `up` | 其中 `BT_CONN_STATE_CONNECTED` 的数量 |
 | `ghost` | 第一个非已连接对象的状态码，无则为 -1 |
 | `events` | 开机以来 `connected()` 回调次数 |
+
+普通 `@i?` 返回原有六组摘要。剩余空间足够时还会附上计数器，完整计数可单独用 `@i? counters` 查询。
 
 另外每 60 s 在 USB 控制台打一行 `diag: ...`。
 
@@ -86,9 +88,9 @@ stop/start 刷新期间），`bt_le_adv_start()` 必然 `-ENOMEM`；若那个瞬
 
 | 措施 | 位置 | 说明 |
 |---|---|---|
-| 连接槽 2 → 3 | `prj.conf` | `CONFIG_BT_MAX_CONN=3` + `CONFIG_ESP32_BT_CTLR_LE_MAX_CONN=3`；4 槽会让 DRAM 到 99.5%，不可接受 |
-| 广播停摆自愈 | `src/main.c` `advertise_retry()` | 连续 30 次失败（≈15 s）→ `LOG_ERR` + `LOG_PANIC()` + `sys_reboot()` |
-| 遥测 | `src/main.c` `diagnostics_response()` / `linkr_diag_tick()` | 见第 4 节 |
+| 预留广播对象 | `prj.conf` | 生产配置允许 2 个 BLE 客户端，Zephyr 主机分配 3 个连接对象。应用只分配 2 套发送队列和线程 |
+| 广播停摆自愈 | `src/main.c` `advertise_retry()` | 连续失败至少 30 次且距首次失败至少 15 s→ `LOG_ERR` + `LOG_PANIC()` + `sys_reboot()` |
+| 遥测 | `src/main.c` `advertising_diagnostics()` / `linkr_diag_tick()` | 见第 4 节 |
 
 ## 6. 尚未证实的部分：stop 与连接完成撞车
 
@@ -124,11 +126,11 @@ stop/start 刷新期间），`bt_le_adv_start()` 必然 `-ENOMEM`；若那个瞬
 
 ## 7. 复现与验收
 
-1. `@info sys` 确认 `events` 增长时 `conns` 不跟着无界增长；
+1. `@i? ble` 确认 `events` 增长时 `conns` 不跟着无界增长；
 2. 反复接入/断开（每轮 `POST /linkr-bee/watch {"on":false}` 后查询一次）后，
    扫描仍能找到设备；
 3. USB 控制台不再出现 `BLE advertising failed`；
-4. 若出现，板子在 15 s 内自行重启并留下第 6 节所述的日志。
+4. 若出现，持续失败满 15 s 且达到次数门限后，板子在下一次失败时重启并留下第 6 节所述的日志。
 
 ## 8. 复位原因跨复位留存
 
@@ -143,7 +145,7 @@ USB CDC 会在复位时重新枚举，看门狗 `printk` 的那行"谁超时"往
 - 下次启动由 `watchdog_init` 读出并 `LOG_WRN("Previous boot ended in ...")`，
   同时保留一份供查询：
 
-      @info sys ... last_reset=watchdog aux=2
+      @info reset last_reset=watchdog aux=2 conns=... up=... uptime_ms=... detail=...
 
   `aux` 是通道序号（0 startup / 1 system workqueue / 2 UART RX / 3 UART TX /
   4 management request / 5 management TX），或广播失败的次数。
@@ -167,7 +169,7 @@ USB CDC 会在复位时重新枚举，看门狗 `printk` 的那行"谁超时"往
 
 ### 9.2 自愈与记录路径的实测
 
-用临时钩子让 `advertise_start()` 直接返回 `-ENOMEM`（等价于槽位耗尽的现场），实测：
+以下为加入 15 s 时间门限前的实测记录。用临时钩子让 `advertise_start()` 直接返回 `-ENOMEM`（等价于槽位耗尽的现场），实测：
 
     [00:00:14.603] <err> BLE advertising failed 30 times in 14529 ms (-12); rebooting
 
@@ -185,6 +187,6 @@ USB CDC 会在复位时重新枚举，看门狗 `printk` 的那行"谁超时"往
 
 ### 9.3 仍需现场确认的一步
 
-真正的"两个侧边栏"触发必须在有两个中央的环境里做。届时若复发，设备会在 15 s 内自愈，
-且 `@info sys` 的 `last_reset=advertising aux=...` 与重启前的 `conns/up` 会直接给出
-槽位被谁占住。
+真正的"两个侧边栏"触发必须在有两个中央的环境里做。届时若复发，持续失败达到次数与时间门限后设备会重启。重新连接并发送 `@i? ble`，
+`@info reset` 行给出上一次复位时的连接数、运行时间及有符号错误码；
+`@info ble` 行给出本次启动的连接状态。

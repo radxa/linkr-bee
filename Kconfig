@@ -27,6 +27,15 @@ config HEAP_MEM_POOL_ADD_SIZE_ESP_BT
 
 menu "Linkr Bee bridge"
 
+config LINKR_BLE_BRIDGE_MAX_PEERS
+	int "Simultaneous BLE serial clients"
+	range 1 BT_MAX_CONN
+	default 2 if BT_MAX_CONN >= 2
+	default 1
+	help
+	  Each accepted client needs a TX queue and worker. The host connection
+	  pool can be larger to keep a slot available while links are recycled.
+
 config LINKR_BLE_BRIDGE_PEER_TX_QUEUE_DEPTH
 	int "Buffered UART chunks per BLE peer"
 	default 8 if SOC_SERIES_ESP32C3

@@ -145,7 +145,7 @@ static struct bt_conn *autobaud_conn;
  * drifted upward: the status LED stayed blue with nothing attached, and
  * `advertise_start()` eventually believed the board was full. Remembering the
  * connection pointers cannot drift that way. */
-static struct bt_conn *ble_links[CONFIG_BT_MAX_CONN];
+static struct bt_conn *ble_links[CONFIG_LINKR_BLE_BRIDGE_MAX_PEERS];
 
 static void ble_link_hold(struct bt_conn *conn)
 {
@@ -257,6 +257,7 @@ static void linkr_diag_tick(struct k_work *work)
  * The counter is owned by the system workqueue (advertise_work). */
 #define ADVERTISE_FAILURE_LIMIT 30
 #define ADVERTISE_RETRY_MS 500
+#define ADVERTISE_FAILURE_WINDOW_MS (ADVERTISE_FAILURE_LIMIT * ADVERTISE_RETRY_MS)
 static uint8_t linkr_identity = BT_ID_DEFAULT;
 static atomic_t wifi_scan_request_id;
 #if LINKR_UART_AUTOBAUD
@@ -971,7 +972,7 @@ static int advertise_start(void)
 	struct bt_le_adv_param params = *BT_LE_ADV_CONN_FAST_1;
 	int err;
 
-	if (ble_link_count() >= CONFIG_BT_MAX_CONN) return 0;
+	if (ble_link_count() >= CONFIG_LINKR_BLE_BRIDGE_MAX_PEERS) return 0;
 	params.id = linkr_identity;
 	params.options |= BT_LE_ADV_OPT_USE_IDENTITY;
 	err = bt_le_adv_start(&params, ad, ARRAY_SIZE(ad), sd, ARRAY_SIZE(sd));
@@ -1020,7 +1021,8 @@ static void advertise_retry(struct k_work *work)
 		linkr_diag_report("advertising stalled");
 	}
 
-	if (advertise_failures >= ADVERTISE_FAILURE_LIMIT) {
+	if (advertise_failures >= ADVERTISE_FAILURE_LIMIT &&
+	    k_uptime_get() - advertise_failed_since >= ADVERTISE_FAILURE_WINDOW_MS) {
 		/* Fifteen seconds of "should be advertising, cannot be": the
 		 * controller is wedged and only a restart clears it. Name the
 		 * reason before the reset, so the USB console explains what
@@ -1669,47 +1671,8 @@ static void heap_status_response(struct bt_conn *conn)
 }
 #endif
 
-static void diagnostics_response(struct bt_conn *conn)
+static void diagnostic_counters(struct bt_conn *conn)
 {
-	char status[192];
-	uint32_t dropped = 0;
-	uint32_t dropped_no_conn = 0;
-	uint32_t buffered = ring_buf_size_get(&uart_rx_ring);
-	bt_security_t security = bt_conn_get_security(conn);
-	struct linkr_diag_conns conns;
-	struct linkr_reset_note last_reset;
-	const char *previous_reset_name = "none";
-	unsigned int previous_reset_aux = 0;
-
-	linkr_conn_counts(&conns);
-	if (linkr_reset_note_last(&last_reset)) {
-		previous_reset_name = linkr_reset_note_name(last_reset.code);
-		previous_reset_aux = last_reset.aux;
-	}
-
-#if !IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_TEST_UART_LOOPBACK_VERIFY)
-	dropped = (uint32_t)atomic_get(&uart_rx_dropped);
-	dropped_no_conn = (uint32_t)atomic_get(&uart_reliable_drop_no_conn);
-#endif
-	(void)send_control_response(conn, "@info fw version=%s zephyr=%s\r\n",
-				    CONFIG_LINKR_BLE_BRIDGE_FIRMWARE_VERSION,
-				    KERNEL_VERSION_STRING);
-	(void)send_control_response(conn,
-				    "@info sys uptime_ms=%lld owner=%u links=%d security=%u conns=%u up=%u ghost=%d events=%u last_reset=%s aux=%u\r\n",
-				    (long long)k_uptime_get(), 0U, ble_link_count(),
-				    (unsigned int)security, conns.total, conns.established,
-				    conns.ghost_state, (unsigned int)atomic_get(&conn_events),
-				    previous_reset_name, previous_reset_aux);
-	(void)send_control_response(conn,
-				    "@info uart dropped=%u dropped_no_conn=%u buffer=%u/%u\r\n",
-				    dropped, dropped_no_conn, buffered, UART_RX_BUFFER_SIZE);
-
-	(void)linkr_wifi_diagnostics(status, sizeof(status));
-	(void)send_control_response(conn, "@info wifi %s\r\n", status);
-	(void)linkr_upload_diagnostics(status, sizeof(status));
-	(void)send_control_response(conn, "@info upload %s\r\n", status);
-	(void)linkr_ws_diagnostics(status, sizeof(status));
-	(void)send_control_response(conn, "@info ws %s\r\n", status);
 	/* Third drop point: BLE/WS RX -> UART. Its own group so the six web
 	 * rows stay untouched (extra groups are already tolerated by the TUI
 	 * and the web parser, both key on the group name). */
@@ -1740,7 +1703,84 @@ static void diagnostics_response(struct bt_conn *conn)
 #if IS_ENABLED(CONFIG_SYS_HEAP_RUNTIME_STATS)
 	heap_status_response(conn);
 #endif
+}
+
+static void advertising_diagnostics(struct bt_conn *conn)
+{
+	struct linkr_diag_conns counts;
+	struct linkr_reset_note last;
+
+	linkr_conn_counts(&counts);
+	(void)send_control_response(conn,
+		"@info ble links=%d conns=%u up=%u ghost=%d events=%u\r\n",
+		ble_link_count(), counts.total, counts.established, counts.ghost_state,
+		(unsigned int)atomic_get(&conn_events));
+	if (linkr_reset_note_last(&last)) {
+		(void)send_control_response(conn,
+			"@info reset last_reset=%s aux=%u conns=%u up=%u uptime_ms=%u detail=%d\r\n",
+			linkr_reset_note_name(last.code), last.aux, last.conns, last.up,
+			last.uptime_ms, (int32_t)last.detail);
+	} else {
+		(void)send_control_response(conn, "@info reset last_reset=none\r\n");
+	}
 	(void)send_control_response(conn, "@info done\r\n");
+}
+
+static void diagnostics_response(struct bt_conn *conn)
+{
+	char status[192];
+	uint32_t dropped = 0;
+	uint32_t dropped_no_conn = 0;
+	uint32_t buffered = ring_buf_size_get(&uart_rx_ring);
+	bt_security_t security = bt_conn_get_security(conn);
+#if !IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_TEST_UART_LOOPBACK_VERIFY)
+	dropped = (uint32_t)atomic_get(&uart_rx_dropped);
+	dropped_no_conn = (uint32_t)atomic_get(&uart_reliable_drop_no_conn);
+#endif
+	(void)send_control_response(conn, "@info fw version=%s zephyr=%s\r\n",
+				    CONFIG_LINKR_BLE_BRIDGE_FIRMWARE_VERSION,
+				    KERNEL_VERSION_STRING);
+	(void)send_control_response(conn,
+				    "@info sys uptime_ms=%lld owner=%u links=%d security=%u\r\n",
+				    (long long)k_uptime_get(), 0U, ble_link_count(),
+				    (unsigned int)security);
+	(void)send_control_response(conn,
+				    "@info uart dropped=%u dropped_no_conn=%u buffer=%u/%u\r\n",
+				    dropped, dropped_no_conn, buffered, UART_RX_BUFFER_SIZE);
+
+	(void)linkr_wifi_diagnostics(status, sizeof(status));
+	(void)send_control_response(conn, "@info wifi %s\r\n", status);
+	(void)linkr_upload_diagnostics(status, sizeof(status));
+	(void)send_control_response(conn, "@info upload %s\r\n", status);
+	(void)linkr_ws_diagnostics(status, sizeof(status));
+	(void)send_control_response(conn, "@info ws %s\r\n", status);
+	/* Keep the usual counter lines when they fit. The six summary groups
+	 * have bounded fields and fit even at their maximum decimal widths.
+	 * Detailed counters are always available with @i? counters. */
+	if (mgmt_capture.overflow) return;
+	size_t summary_len = mgmt_capture.len;
+	diagnostic_counters(conn);
+	if (mgmt_capture.overflow ||
+	    sizeof(mgmt_capture.data) - mgmt_capture.len < sizeof("@info done\r\n")) {
+		mgmt_capture.len = summary_len;
+		mgmt_capture.overflow = false;
+	}
+	(void)send_control_response(conn, "@info done\r\n");
+}
+
+static bool diagnostics_command(struct bt_conn *conn, const char *body)
+{
+	if (!strcmp(body, "i?") || !strcmp(body, "info?")) {
+		diagnostics_response(conn);
+	} else if (!strcmp(body, "i? ble")) {
+		advertising_diagnostics(conn);
+	} else if (!strcmp(body, "i? counters")) {
+		diagnostic_counters(conn);
+		(void)send_control_response(conn, "@info done\r\n");
+	} else {
+		return false;
+	}
+	return true;
 }
 
 static bool handle_control_command_complete(struct bt_conn *conn,
@@ -1802,6 +1842,7 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 	bool readonly = !strcmp(body, "h") || !strcmp(body, "help") ||
 		!strcmp(body, "aux") ||
 		!strcmp(body, "i?") || !strcmp(body, "info?") ||
+		!strcmp(body, "i? ble") || !strcmp(body, "i? counters") ||
 		!strcmp(body, "u?") || !strcmp(body, "uart?") ||
 		!strcmp(body, "n?") || !strcmp(body, "name?") ||
 		!strcmp(body, "a?") || !strcmp(body, "autobaud?") ||
@@ -1853,7 +1894,7 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 		// replaced by "response too large". `@linkr aux` carries the board
 		// half, so both fit.
 		(void)send_control_response(conn,
-					     "OK cmds: @linkr bonds?|@linkr bonds name <label>|@linkr bonds names?|@linkr bonds label <type>/<address> [<hex>|clear]|@linkr bonds remove <type>/<address> @c?|@c claim|@c release|@c yield <peer> @i? @u?|@u=baud,data,par,stop,flow "
+					     "OK cmds: @linkr bonds?|@linkr bonds name <label>|@linkr bonds names?|@linkr bonds label <type>/<address> [<hex>|clear]|@linkr bonds remove <type>/<address> @c?|@c claim|@c release|@c yield <peer> @i? [ble|counters] @u?|@u=baud,data,par,stop,flow "
 #if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_BLE_NAME_FROM_MAC)
 					    "@n?|@n=<name>|@n default "
 #endif
@@ -1881,8 +1922,7 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 		return true;
 	}
 
-	if (!strcmp(body, "info?") || !strcmp(body, "i?")) {
-		diagnostics_response(conn);
+	if (diagnostics_command(conn, body)) {
 		return true;
 	}
 
