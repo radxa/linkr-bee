@@ -48,6 +48,9 @@ static unsigned uart_rx_dropped, uart_reliable_drop_no_conn, uart_queue_dropped;
 #define bt_conn_get_security(conn) 2
 #define ring_buf_size_get(p) ((void)(p), UART_RX_BUFFER_SIZE)
 #define linkr_ble_peer_dropped() uart_queue_dropped
+/* The PSRAM verdict is only compiled in on targets with external RAM; the
+ * host harness reports the "not applicable" answer. */
+#define linkr_ext_ram_state_name() "na"
 
 static void linkr_conn_counts(struct linkr_diag_conns *out)
 {
