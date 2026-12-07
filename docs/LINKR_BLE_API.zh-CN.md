@@ -197,7 +197,8 @@ UART 自动波特率也是异步操作，但默认只在用户要求时运行：
 | `@n default` / `@linkr name default` | 删除自定义名，恢复 `Linkr Bee XXXX` |
 | `@i?` | 多行设备诊断，以 `@info done` 结束 |
 | `@u?` | 查询 UART 配置 |
-| `@u=115200,8,n,1,n` | 设置 baud,data,parity,stop,flow |
+| `@u=115200,8,n,1,n` | 设置 baud,data,parity,stop,flow；WROOM 开发板会把该设置持久化到 settings，重启后继续生效 |
+| `@u default` | 恢复编译期默认 UART 配置，并删除已保存的设置 |
 | `@a?` | 查询按需自动波特率状态（`idle`/`running`、当前 baud、超时） |
 | `@a` / `@a start` | 启动一次自动波特率检测（`CONFIG_LINKR_BLE_BRIDGE_UART_AUTOBAUD=y`） |
 | `@a stop` | 取消当前检测；停止 Event 继续使用启动请求的 ID |

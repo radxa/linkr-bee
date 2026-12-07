@@ -45,6 +45,7 @@ target_sources(app PRIVATE
   src/uart_autobaud.c
   src/uart_rmt_span.c
   src/uart_bulk_tx.c
+  src/uart_cfg_store.c
   src/wifi.c
   src/ws_bridge.c
   # Board status LED, optocoupler switch and IR remote. Every file compiles to
