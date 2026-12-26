@@ -1,3 +1,5 @@
+import { redactSecretText } from "./agent_tasks.js";
+
 /* Conversation continuity across a reload.
  *
  * Only the panel's own transcript is stored, keyed by device identity: the
@@ -18,13 +20,48 @@ export const SESSION_ENTRY_CHARS = 2000;
 export const SESSION_MAX_BYTES = 96000;
 export const SESSION_DEVICES = 8;
 
+const SECRET_KEY = /(?:password|passwd|secret|token|api[_-]?key|authorization|credential)/i;
+
+function redactValue(value, key = "") {
+  if (typeof value === "string") {
+    return SECRET_KEY.test(key) && value ? "[redacted]" : redactSecretText(value);
+  }
+  if (Array.isArray(value)) return value.map((item) => redactValue(item));
+  if (value && typeof value === "object") {
+    const out = {};
+    for (const [entryKey, entry] of Object.entries(value)) {
+      out[entryKey] = redactValue(entry, entryKey);
+    }
+    return out;
+  }
+  return value;
+}
+
+function redactMessage(message) {
+  if (!message || typeof message !== "object") return message;
+  const copy = { ...message };
+  if (typeof copy.content === "string") {
+    copy.content = redactSecretText(copy.content);
+  } else if (Array.isArray(copy.content)) {
+    copy.content = copy.content.map((part) => {
+      if (!part || typeof part !== "object") return part;
+      const next = { ...part };
+      if (typeof next.text === "string") next.text = redactSecretText(next.text);
+      if (typeof next.thinking === "string") next.thinking = redactSecretText(next.thinking);
+      if (next.arguments && typeof next.arguments === "object") next.arguments = redactValue(next.arguments);
+      return next;
+    });
+  }
+  return copy;
+}
+
 function trimDisplay(display) {
   return (Array.isArray(display) ? display : []).flatMap(entry => {
     if (typeof entry?.text !== "string" || !entry.text.trim()) return [];
-    const text = entry.text.slice(0, SESSION_ENTRY_CHARS);
+    const text = redactSecretText(entry.text).slice(0, SESSION_ENTRY_CHARS);
     if (entry.role === "ask_user") {
       if (entry.status === "answered" && typeof entry.reply === "string" && entry.reply.trim()) {
-        return [{role: "ask_user", text, status: "answered", reply: entry.reply.slice(0, SESSION_ENTRY_CHARS)}];
+        return [{role: "ask_user", text, status: "answered", reply: redactSecretText(entry.reply).slice(0, SESSION_ENTRY_CHARS)}];
       }
       if (entry.status === "skipped") return [{role: "ask_user", text, status: "skipped"}];
       return [];
@@ -38,12 +75,32 @@ function size(messages) {
   try { return JSON.stringify(messages).length; } catch { return Infinity; }
 }
 
-export function saveSession(storage, deviceKey, { display = [], messages = [] } = {}) {
-  if (!deviceKey) return null;
-  let kept = Array.isArray(messages) ? messages.slice(-SESSION_MESSAGES) : [];
+function trimMessages(messages) {
+  let kept = Array.isArray(messages) ? messages.map(redactMessage) : [];
+  const hasConversation = kept.some((m) => m?.role === "user" || m?.role === "assistant");
+  if (hasConversation) {
+    while (kept[0]?.role === "toolResult") kept.shift();
+  }
+  const dropOldestUnit = () => {
+    if (hasConversation && kept[0]?.role === "assistant") {
+      let end = 1;
+      while (kept[end]?.role === "toolResult") end += 1;
+      kept.splice(0, end);
+      while (kept[0]?.role === "toolResult") kept.shift();
+    } else {
+      kept.shift();
+    }
+  };
+  while (kept.length > SESSION_MESSAGES) dropOldestUnit();
   // Drop the oldest turns until the record fits, so a long log excerpt cannot
   // make the session unstorable.
-  while (kept.length > 1 && size(kept) > SESSION_MAX_BYTES) kept = kept.slice(1);
+  while (kept.length > 1 && size(kept) > SESSION_MAX_BYTES) dropOldestUnit();
+  return kept;
+}
+
+export function saveSession(storage, deviceKey, { display = [], messages = [] } = {}) {
+  if (!deviceKey) return null;
+  const kept = trimMessages(messages);
   const session = size(kept) > SESSION_MAX_BYTES || !kept.length && !display.length
     ? null
     : { display: trimDisplay(display), messages: kept, updatedAt: Date.now() };

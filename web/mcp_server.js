@@ -613,11 +613,11 @@ function validateSchemaValue(schema, value, path) {
       for (const key of schema.required || []) {
         /* Object.hasOwn, not `in`: prototype names such as "constructor" must
          * not count as a caller-provided property. */
-        if (!Object.hasOwn(value, key) || value[key] === undefined) return `${path ? `${path}.` : ""}${key} is required`;
+        if (!Object.prototype.hasOwnProperty.call(value, key) || value[key] === undefined) return `${path ? `${path}.` : ""}${key} is required`;
       }
       for (const [key, child] of Object.entries(value)) {
         const childPath = path ? `${path}.${key}` : key;
-        if (!Object.hasOwn(properties, key)) {
+        if (!Object.prototype.hasOwnProperty.call(properties, key)) {
           if (schema.additionalProperties === false) return `Unknown argument: ${key}`;
           continue;
         }
@@ -1982,10 +1982,10 @@ export function createMcpHost(deps = {}) {
     /* Validate the envelope before deciding that this is a notification: a
      * request with neither a method nor an id is malformed, not a silent
      * notification. */
-    if (!Object.hasOwn(message, "method") || typeof message.method !== "string" || !message.method) {
+    if (!Object.prototype.hasOwnProperty.call(message, "method") || typeof message.method !== "string" || !message.method) {
       return { status: 400, body: rpcErrorBody(null, -32600, "Invalid Request: method is required") };
     }
-    const hasId = Object.hasOwn(message, "id");
+    const hasId = Object.prototype.hasOwnProperty.call(message, "id");
     if (hasId && !validJsonRpcId(message.id)) {
       return { status: 400, body: rpcErrorBody(null, -32600, "Invalid Request: id must be a string, number or null") };
     }
@@ -2039,7 +2039,7 @@ export function createMcpHost(deps = {}) {
       const id = isPlainObject(message) && validJsonRpcId(message.id) ? message.id : null;
       return { status: 200, body: JSON.stringify(a2aError(id, -32600, "Invalid Request")) };
     }
-    if (Object.hasOwn(message, "id") && !validJsonRpcId(message.id)) {
+    if (Object.prototype.hasOwnProperty.call(message, "id") && !validJsonRpcId(message.id)) {
       return { status: 200, body: JSON.stringify(a2aError(null, -32600, "Invalid Request: id must be a string, number or null")) };
     }
     const id = message.id ?? null;

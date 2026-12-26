@@ -6,6 +6,7 @@ import { streamSimple as streamOpenAiCompletions } from "@earendil-works/pi-ai/a
 import { streamSimple as streamAnthropicMessages } from "@earendil-works/pi-ai/api/anthropic-messages";
 import { streamSimple as streamGoogleGenerativeAi } from "@earendil-works/pi-ai/api/google-generative-ai";
 import { AGENT_DEFAULT_CONTEXT_WINDOW, AGENT_DEFAULT_MAX_TOKENS, validateAgentConfig } from "../../web/agent_config.js";
+import { executionModePrompt } from "../../web/agent_execution_policy.js";
 import { waitForSerialOutput, monitorSerialExecution } from "../../web/serial_observation.js";
 import { serialSystemPrompt, focusedSystemPrompt } from "./agent-prompt.mjs";
 import { CORE_TOOL_NAMES, toolGroupCatalog, toolCatalogPrompt } from "./agent-tool-groups.mjs";
@@ -18,6 +19,7 @@ import { readWebPage } from "./web-reader.mjs";
 import { compactAgentContext, contextBudgetChars, toolContextChars, settleAgentHistory } from "./agent-context.mjs";
 import { createModelStream } from "./model-stream.mjs";
 import { builtinSkillCatalog, loadBuiltinSkill } from "./builtin-skills.mjs";
+import { randomUuid } from "../../web/random_uuid.js";
 import { createRadxaDocsSearch } from "./radxa-docs.mjs";
 import { deviceIdentity, savedCheckpoint } from "../../web/agent_tasks.js";
 import { createTaskEvidence, executionReference, inputFingerprint } from "../../web/agent_task_state.js";
@@ -106,6 +108,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     maxTools: Math.min(runLimits?.maxTools ?? Infinity, AUTOMATIC_LIMITS.maxTools),
   };
   let executionMode = authority || device.mode;
+  let initialExecutionMode = executionMode;
   let readCursor;
   let modelRound = 0;
   let pendingExecution = null;
@@ -222,10 +225,11 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
    * the list in force at each compaction rather than the one at startup. The
    * defaults are evaluated per call, which is also why this must not be used
    * before `agent` exists. */
-  const compact = (messages, prompt = buildSystemPrompt(), toolList = agent.state.tools) =>
+  const compact = (messages, prompt = getCurrentSystemPrompt(messages) || buildSystemPrompt(), toolList = agent.state.tools) =>
     compactAgentContext(messages, historyBudget(prompt, toolList), { taskId,
       taskState: { plan: taskPlan, evidence: taskEvidence.list(),
-        pendingExecutions: taskCheckpoint().pendingExecutions } });
+        pendingExecutions: taskCheckpoint().pendingExecutions,
+      } });
 
   const tools = [
     ...(typeof requestUserInput === "function" ? [{
@@ -928,7 +932,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         const collected = await waitForSerialOutput({ readLog: (options) => device.readLog(options),
           after: cursor, timeoutMs: Math.min(5000, Math.max(1000, deadline - Date.now())),
           signal, check: () => checkSession(signal) });
-        if (collected.text) { watch.feed(collected.text); collectedText += collected.text; }
+        if (collected.text) { watch.feed(collected.text); collectedText = (collectedText + collected.text).slice(-4000); }
         cursor = collected.cursor ?? cursor;
         const findings = watch.findings();
         if (isBootLoopHint(findings) || findings.some((finding) => finding.kind === "panic")) break;
@@ -960,6 +964,14 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     },
   });
 
+  const effectiveMaxTokens = config.maxTokens || AGENT_DEFAULT_MAX_TOKENS;
+  const effectiveReasoning = reasoning !== "off" && !(provider === "anthropic-messages" && effectiveMaxTokens <= 1024)
+    ? reasoning
+    : "off";
+  const hasAuthHeader = Object.keys(config.headers || {}).some((key) =>
+    ["authorization", "x-api-key", "x-goog-api-key"].includes(key.toLowerCase()));
+  const resolvedApiKey = config.apiKey || (provider === "openai-completions" && !hasAuthHeader ? "keyless" : undefined);
+
   const agent = new Agent({
     initialState: {
       systemPrompt: buildSystemPrompt(),
@@ -968,11 +980,11 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         api: provider, baseUrl: config.endpoint,
         // Vision stays off: the app has no way to attach an image yet, and a
         // model that advertises an input it never receives wastes context.
-        reasoning: reasoning !== "off", input: ["text"],
+        reasoning: effectiveReasoning !== "off", input: ["text"],
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
         contextWindow: config.contextWindow || AGENT_DEFAULT_CONTEXT_WINDOW,
-        maxTokens: config.maxTokens || AGENT_DEFAULT_MAX_TOKENS,
-        compat: { supportsDeveloperRole: false, supportsStore: false, maxTokensField: "max_tokens" },
+        maxTokens: effectiveMaxTokens,
+        compat: { supportsDeveloperRole: false, supportsStore: false },
       },
       tools: selectedTools(),
     },
@@ -980,20 +992,22 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       checkSession(options?.signal);
       modelRound++;
       const currentTools = getCurrentTools(context.messages);
-      const promptChars = getCurrentSystemPrompt(context.messages).length;
+      const currentPrompt = getCurrentSystemPrompt(context.messages);
+      const promptChars = currentPrompt.length;
       const schemaChars = toolContextChars(currentTools);
       onEvent?.({ type: "context_metrics", modelRound, toolCount: currentTools.length,
         promptChars, schemaChars, fixedChars: promptChars + schemaChars,
         historyChars: JSON.stringify(context.messages.filter(message => message.role !== "system")).length,
-        historyBudgetChars: historyBudget(buildSystemPrompt(), currentTools) });
+        historyBudgetChars: historyBudget(currentPrompt, currentTools) });
       // Only release recovery once both observations reach a later model turn.
       if (recovering && statusRound !== null && logRound !== null &&
           statusRound < modelRound && logRound < modelRound &&
           (!historicalCheckpoint || (checkpointRound !== null && checkpointRound < modelRound))) recovering = false;
-      return modelStream.stream(model, context, { ...options, apiKey: config.apiKey || "keyless",
+      return modelStream.stream(model, context, { ...options,
+        ...(resolvedApiKey ? { apiKey: resolvedApiKey } : {}),
         headers: config.headers || {},
-        maxTokens: config.maxTokens || AGENT_DEFAULT_MAX_TOKENS,
-        ...(reasoning === "off" ? {} : { reasoning }),
+        maxTokens: effectiveMaxTokens,
+        ...(effectiveReasoning === "off" ? {} : { reasoning: effectiveReasoning }),
         ...(ongoing ? {} : { timeoutMs: 60000 }), maxRetries: 0 });
     },
     /* The context snapshot is taken once per question, so a tool unlocked by a
@@ -1004,8 +1018,11 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         approvalOnly = true;
         agent.state.tools = selectedTools();
         toolsUnlocked = false;
+        const modeDelta = !authority && executionMode !== initialExecutionMode
+          ? `${executionModePrompt(executionMode)}\n`
+          : "";
         return { context: { ...state.context, tools: agent.state.tools.slice() },
-          messages: [{ role: "system", timestamp: Date.now(), content: buildSystemPrompt() + "\n" + APPROVAL_REQUIRED }] };
+          messages: [{ role: "system", timestamp: Date.now(), content: modeDelta + APPROVAL_REQUIRED }] };
       }
       if (!toolsUnlocked) return undefined;
       toolsUnlocked = false;
@@ -1020,15 +1037,91 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
      * past what a model can use in one turn. */
     afterToolCall: ({ toolCall, result: toolResult, isError }) => {
       const limit = 16000;
+      const boundToolJson = (value) => {
+        let serialized = JSON.stringify(value);
+        if (serialized.length <= limit) return serialized;
+        const copy = { ...value };
+        if (Array.isArray(copy.links) && copy.links.length > 10) {
+          copy.links = copy.links.slice(0, 10);
+          copy.linksTruncated = true;
+        }
+        if (Array.isArray(copy.results) && copy.results.length > 6) {
+          copy.results = copy.results.slice(0, 6);
+          copy.resultsTruncated = true;
+        }
+        if (Array.isArray(copy.matches)) {
+          copy.matches = copy.matches.map((m) => m && typeof m.excerpt === "string" && m.excerpt.length > 300
+            ? { ...m, excerpt: m.excerpt.slice(0, 300) } : m);
+        }
+        serialized = JSON.stringify(copy);
+        if (serialized.length <= limit) return serialized;
+        for (const field of ["text", "evidence", "content"]) {
+          if (typeof copy[field] !== "string") continue;
+          const original = copy[field];
+          copy[field] = "";
+          copy.truncatedByAgent = true;
+          const overhead = JSON.stringify(copy).length;
+          let room = Math.max(0, limit - overhead - 160);
+          let slice = original.slice(0, room);
+          copy[field] = slice;
+          while (slice.length > 0 && JSON.stringify(copy).length > limit) {
+            room = Math.floor(room * 0.85);
+            slice = original.slice(0, room);
+            copy[field] = slice;
+          }
+          if (field === "text" && Number.isInteger(copy.offset) && Number.isInteger(copy.totalCharacters)) {
+            copy.nextOffset = copy.offset + slice.length;
+            copy.hasMore = copy.nextOffset < copy.totalCharacters;
+            copy.truncated = copy.offset > 0 || copy.hasMore;
+          }
+          serialized = JSON.stringify(copy);
+          if (serialized.length <= limit) return serialized;
+        }
+        if (Array.isArray(copy.links) && copy.links.length) {
+          copy.links = [];
+          copy.linksTruncated = true;
+          serialized = JSON.stringify(copy);
+          if (serialized.length <= limit) return serialized;
+        }
+        if (Array.isArray(copy.results)) {
+          while (copy.results.length > 1 && JSON.stringify(copy).length > limit) {
+            copy.results.pop();
+            copy.resultsTruncated = true;
+          }
+          serialized = JSON.stringify(copy);
+          if (serialized.length <= limit) return serialized;
+        }
+        if (Array.isArray(copy.evidence)) {
+          while (copy.evidence.length > 1 && JSON.stringify(copy).length > limit) {
+            copy.evidence.shift();
+            copy.truncatedByAgent = true;
+          }
+          serialized = JSON.stringify(copy);
+          if (serialized.length <= limit) return serialized;
+        }
+        return JSON.stringify({
+          truncatedByAgent: true,
+          source: value.source,
+          ...(value.taskEvidence ? { taskEvidence: value.taskEvidence } : {}),
+          note: "Tool result exceeded 16000 characters; request a narrower range or more specific query.",
+        });
+      };
       let parts = Array.isArray(toolResult?.content) ? toolResult.content : [];
-      if (!isError && parts.length === 1 && parts[0].type === 'text') {
+      let jsonBounded = false;
+      if (parts.length === 1 && parts[0].type === 'text') {
         try {
           const value = JSON.parse(parts[0].text);
-          const evidence = taskEvidence.record(toolCall.name, toolCall.arguments, value, modelRound);
-          if (evidence) parts = [{type:'text',text:JSON.stringify({...value,taskEvidence:evidence})}];
-        } catch { /* Non-JSON tool results do not supply task evidence. */ }
+          const evidence = !isError ? taskEvidence.record(toolCall.name, toolCall.arguments, value, modelRound) : null;
+          const nextValue = evidence ? { ...value, taskEvidence: evidence } : value;
+          const nextText = boundToolJson(nextValue);
+          if (evidence || nextText !== parts[0].text) {
+            parts = [{ type: 'text', text: nextText }];
+            jsonBounded = true;
+          }
+        } catch { /* Non-JSON tool results use plain-text bounding below. */ }
       }
       publishCheckpoint();
+      if (jsonBounded) return { content: parts };
       let dropped = 0;
       const content = parts.map((part) => {
         if (part?.type !== "text" || typeof part.text !== "string" || part.text.length <= limit) return part;
@@ -1104,7 +1197,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       if(!acceptingMessages || !agent.state.isStreaming) throw new Error('No active task. Send a new question.');
       if(!['steer','followUp'].includes(kind) || typeof text!=='string' || !text.trim() || text.length>4000) throw new Error('Invalid queued message.');
       if(queued.size>=8) throw new Error('Queue is full (8 messages). Clear pending messages or wait.');
-      const id=crypto.randomUUID(),item={id,kind,text:text.trim()};
+      const id=randomUuid(),item={id,kind,text:text.trim()};
       const message={role:'user',content:item.text,timestamp:Date.now(),linkrQueuedId:id,linkrTaskId:taskId};
       queued.set(id,item);
       if(kind==='steer')agent.steer(message);else agent.followUp(message);
@@ -1118,6 +1211,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       /* The prompt is rebuilt per question. A resident run keeps its authority
        * mode; a human run tracks the mode the user selected. */
       executionMode = authority || device.mode;
+      initialExecutionMode = executionMode;
       checkSession();
       const liveCheckpoint = taskCheckpoint();
       const checkpoint = savedCheckpoint(recovery?.checkpoint || (liveCheckpoint.pendingExecutions.length ? liveCheckpoint : null));
@@ -1133,7 +1227,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         }
       }
       taskEvidence.clear(); taskPlan = []; checkpointRound = null;
-      taskId = crypto.randomUUID();
+      taskId = randomUuid();
       approvalOnly = false;
       automaticTurns = 0; automaticCalls = 0;
       requestedTools.clear();

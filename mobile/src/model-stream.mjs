@@ -25,24 +25,45 @@ function failedMessage(model, error, signal, partial) {
  * Never restart the Agent loop: a preceding UART/tool action may already have
  * happened. Even a partial tool call or thinking block makes a retry unsafe.
  * The budget belongs to the whole question, not each of its model turns. */
-export function createModelStream({ stream, checkSession, onEvent, maxRetries = 2, baseDelayMs = 1000 }) {
+export function createModelStream({ stream, checkSession, onEvent, maxRetries = 2, baseDelayMs = 1000, idleTimeoutMs = 90000 }) {
   let retries = 0;
   return {
     reset() { retries = 0; },
     stream(model, context, options = {}) {
       const output = createAssistantMessageEventStream();
       const { signal } = options;
+      const attemptIdleMs = Number.isFinite(options.idleTimeoutMs) && options.idleTimeoutMs > 0
+        ? options.idleTimeoutMs : idleTimeoutMs;
       void (async () => {
         let finalMessage, retrying = false;
         try {
           for (;;) {
             let start, partial, contentStarted = false;
+            const attemptController = new AbortController();
+            const forwardAbort = () => attemptController.abort(signal.reason);
+            signal?.addEventListener("abort", forwardAbort, { once: true });
+            let idleTimer = null;
+            let timedOut = false;
+            const clearIdle = () => {
+              if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
+            };
+            const resetIdle = () => {
+              clearIdle();
+              if (attemptIdleMs > 0) {
+                idleTimer = setTimeout(() => {
+                  timedOut = true;
+                  attemptController.abort(new Error("Model stream timed out after inactivity."));
+                }, attemptIdleMs);
+              }
+            };
             try {
               signal?.throwIfAborted();
               checkSession?.(signal);
-              const response = await stream(model, context, options);
+              resetIdle();
+              const response = await stream(model, context, { ...options, signal: attemptController.signal });
               for await (const event of response) {
                 signal?.throwIfAborted();
+                resetIdle();
                 partial = event.partial || partial;
                 if (event.type === "start") {
                   // A failed empty attempt must not leave a phantom assistant
@@ -61,9 +82,13 @@ export function createModelStream({ stream, checkSession, onEvent, maxRetries = 
               signal?.throwIfAborted();
             } catch (error) {
               finalMessage = failedMessage(model, error, signal, partial);
+            } finally {
+              clearIdle();
+              signal?.removeEventListener("abort", forwardAbort);
             }
+            const retryable = timedOut || isRetryableAssistantError(finalMessage);
             const canRetry = !signal?.aborted && !contentStarted && !partial?.content?.length && !finalMessage.content.length &&
-              retries < maxRetries && !isContextOverflow(finalMessage) && isRetryableAssistantError(finalMessage);
+              retries < maxRetries && !isContextOverflow(finalMessage) && retryable;
             if (!canRetry) break;
             const attempt = ++retries, delayMs = baseDelayMs * 2 ** (attempt - 1);
             retrying = true;

@@ -208,7 +208,9 @@ export function readFileCommand({ path, offset = 0, bytes } = {}) {
     // A fifo or character device has no end and makes `wc -c` block forever.
     `[ -f "$p" ] || { printf '\\nLINKR_FILE:error not-regular\\n'; exit 0; }`,
     // `tr -d` because some `wc -c` builds pad the number into a column.
-    `t=$(wc -c < "$p" | tr -d ' \\t') || { printf '\\nLINKR_FILE:error denied\\n'; exit 0; }`,
+    // Run `wc` separately so `tr`'s exit code 0 cannot mask a `wc` failure.
+    `t=$(wc -c < "$p" 2>/dev/null) || { printf '\\nLINKR_FILE:error denied\\n'; exit 0; }`,
+    `t=$(printf '%s' "$t" | tr -d ' \\t')`,
     `n=$((t - ${from})); [ "$n" -gt 0 ] || n=0`,
     `[ "$n" -gt ${count} ] && n=${count}`,
     `printf '\\nLINKR_FILE:begin total=%s from=${from}\\n' "$t"`,

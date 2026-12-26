@@ -385,3 +385,19 @@ test("isBootLoopHint only reports a boot-loop observation", () => {
   panicOnly.feed("Kernel panic - not syncing: A\n", 0);
   assert.equal(isBootLoopHint(panicOnly.findings()), false);
 });
+
+test("custom patterns do not reset boot-loop detection, and repeated multi-rule panic lines do not duplicate", () => {
+  const watch = createSerialWatch({ now: () => 0, patterns: [{ id: "marker", text: "custom marker" }] });
+  watch.feed("U-Boot 2026.01\n", 0);
+  watch.feed("custom marker\n", 500);
+  watch.feed("U-Boot 2026.01\n", 1000);
+  const loop = watch.feed("U-Boot 2026.01\n", 1500);
+  assert.ok(loop.some((f) => f.kind === "boot-loop"), "custom pattern must not break boot-loop detection");
+
+  const panicWatch = createSerialWatch({ now: () => 0 });
+  const line = "Kernel panic - not syncing: Oops: bad page\n";
+  const first = panicWatch.feed(line, 100);
+  const second = panicWatch.feed(line, 200);
+  assert.equal(first.length, 1);
+  assert.equal(second.length, 0, "repeated multi-rule panic line must not fire secondary rule");
+});

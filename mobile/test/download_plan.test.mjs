@@ -15,6 +15,11 @@ test('target plans require completed probes and absolute destinations',()=>{
  assert.throws(()=>targetDownloadPlan({url:'file:///a',path:'/tmp/a'},probe));
 });
 
+test('target download command falls back to non-overwriting mv when hard links fail',()=>{
+ const {command}=targetDownloadPlan({url:'https://example.org/a',path:'/boot/a.img'},probe);
+ assert.match(command,/if ln "\$p" "\$d" 2>\/dev\/null; then rm "\$p"; elif \[ ! -e "\$d" \]; then mv "\$p" "\$d" \|\| exit; else exit 73; fi/);
+});
+
 test('target downloads verify hashes and never overwrite destinations',()=>{
  const dir=mkdtempSync(join(tmpdir(),'linkr-download-test-'));
  try {

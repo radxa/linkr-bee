@@ -933,6 +933,18 @@ fn request_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool) ->
     }
 }
 
+fn uses_max_completion_tokens(model: &str) -> bool {
+    let base = model
+        .rsplit('/')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    base.starts_with("o1")
+        || base.starts_with("o3")
+        || base.starts_with("o4")
+        || base.starts_with("gpt-5")
+}
+
 /// The OpenAI-compatible body.
 fn completions_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool) -> String {
     let mut out = String::from("{\"model\":");
@@ -948,7 +960,14 @@ fn completions_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool
         out.push_str(&crate::agent::tasks::json_string(&message.content));
         out.push('}');
     }
-    out.push_str("],\"max_tokens\":");
+    let tokens_field = if uses_max_completion_tokens(&config.model) {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    };
+    out.push_str("],\"");
+    out.push_str(tokens_field);
+    out.push_str("\":");
     out.push_str(&max_tokens(config).to_string());
     // The reasoning level goes out under the name this protocol gave it. `off`
     // adds nothing at all, which is the default and what the web build does for

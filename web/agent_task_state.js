@@ -1,3 +1,4 @@
+import { randomUuid } from "./random_uuid.js";
 /* Application-owned task evidence and resumable observations. No command text,
  * permissions or model settings belong in a checkpoint. Stored state is history,
  * never evidence for a new run. */
@@ -55,10 +56,10 @@ export function createTaskEvidence() {
       else if (['inspect_serial_execution', 'monitor_serial_execution'].includes(tool)) kind = 'execution';
       else if (observationTools.has(tool)) kind = 'observation';
       else return null;
-      const entry = {id:`evidence-${crypto.randomUUID()}`, tool, kind, round,
+      const entry = {id:`evidence-${randomUuid()}`, tool, kind, round,
         status:accessory ? (value.settled ? value.applied === true ? 'match' : 'mismatch' : 'indeterminate') : kind === 'verification' ? value.status : kind === 'execution' ? value.executionStatus : 'observed',
         executionId:value.executionId || (kind === 'execution' ? value.id : undefined),
-        subject:accessory ? `Linkr Bee: ${tool}` : value.path || value.subject || value.url || args.path || args.unit || args.process || (args.port ? String(args.port) : ''),
+        subject:accessory ? `Linkr Bee: ${tool}` : tool === 'search_radxa_docs' ? [args.board, args.query].filter(Boolean).join(': ') : value.path || value.subject || value.url || args.path || args.unit || args.process || (args.port ? String(args.port) : '') || args.query || '',
         /* Keep the app's exact comparison scope, not the model's paraphrase. */
         ...(kind === 'verification' ? {expected:{bytes:value.expectedBytes ?? null,
           sha256:value.expectedSha256 || '', state:accessory ? (tool === 'set_uart_config' ? JSON.stringify(Object.fromEntries(['baud','dataBits','parity','stopBits','flow'].filter(key=>args[key]!==undefined).map(key=>[key,args[key]]))) : args.action === 'off' ? 'off' : tool === 'set_wifi' ? 'connected' : 'on') : value.expected || ''}, checks:value.checks || {},

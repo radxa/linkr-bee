@@ -796,3 +796,99 @@ test("a human run still stops when the app's execution mode changes mid-run", as
   await assert.rejects(agent.prompt("Inspect target"), /session or mode changed/);
   assert.equal(turns, 1);
 });
+
+test("afterToolCall keeps oversized read_web_page results as valid JSON with taskEvidence and accurate nextOffset", async () => {
+  let toolPayload = null;
+  let turn = 0;
+  const longText = "line\\n\"quoted\"\n".repeat(1200);
+  const links = Array.from({ length: 40 }, (_, i) => ({
+    text: `Link ${i} documentation page`,
+    url: `https://docs.radxa.com/section-${i}/very-long-page-name-${i}`,
+  }));
+  const agent = createSerialAgent({
+    config,
+    toolProfile: "full",
+    device: {
+      mode: "auto",
+      getStatus: () => status,
+      readLog: () => ({ text: "", cursor: 0, latestCursor: 0 }),
+      execute: async () => assert.fail("must not write UART"),
+      inspectExecution: () => ({ executionStatus: "unknown" }),
+    },
+    webReader: async () => ({
+      url: "https://docs.radxa.com/example",
+      title: "Example",
+      text: longText,
+      links,
+      offset: 0,
+      nextOffset: longText.length,
+      totalCharacters: longText.length,
+      hasMore: false,
+      truncated: false,
+      untrusted: true,
+    }),
+    stream: fakeStream((context) => {
+      if (++turn === 1) return [call("read_web_page", { url: "https://docs.radxa.com/example", limit: 16000 })];
+      toolPayload = context.messages.at(-1).content[0].text;
+      return [{ type: "text", text: "done" }];
+    }),
+  });
+  await agent.prompt("Read docs");
+  assert.ok(toolPayload.length <= 16000, `expected <= 16000 chars, got ${toolPayload.length}`);
+  const parsed = JSON.parse(toolPayload);
+  assert.ok(parsed.taskEvidence?.id, "taskEvidence.id must survive bounding");
+  assert.equal(parsed.truncatedByAgent, true);
+  assert.equal(parsed.hasMore, true);
+  assert.equal(parsed.nextOffset, parsed.text.length);
+});
+
+test("actionsExhausted appends APPROVAL_REQUIRED delta without doubling promptChars", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const metrics = [];
+  let round = 0;
+  const agent = createSerialAgent({
+    config,
+    foreground: true,
+    onEvent: (event) => { if (event.type === "context_metrics") metrics.push(event); },
+    device: {
+      mode: "auto",
+      getStatus: () => status,
+      readLog: () => ({ text: "", cursor: 0, latestCursor: 0 }),
+      execute: async () => ({ id: "ex-1", delivery: "sent", observationClosed: true }),
+      executeWithApproval: async () => ({ id: "ex-2", delivery: "sent", observationClosed: true }),
+      inspectExecution: () => ({ id: "ex-1", delivery: "sent", observationClosed: true }),
+    },
+    stream: fakeStream(() => {
+      round++;
+      if (round === 1) { t.mock.timers.tick(16 * 60000); return [call("read_serial_log", {})]; }
+      return [{ type: "text", text: "done" }];
+    }),
+  });
+  await agent.prompt("Check");
+  assert.ok(metrics.length >= 2);
+  const delta = metrics[1].promptChars - metrics[0].promptChars;
+  assert.ok(delta < 500, `expected small delta for APPROVAL_REQUIRED, got ${delta}`);
+});
+
+test("Anthropic maxTokens <= 1024 disables reasoning and OpenAI omits forced maxTokensField", async () => {
+  let capturedAnthropicOpts = null;
+  const anthropicAgent = createSerialAgent({
+    config: { endpoint: "https://api.anthropic.com/v1", model: "claude", provider: "anthropic-messages", apiKey: "k", reasoning: "high", maxTokens: 1024 },
+    device: { mode: "auto", getStatus: () => status, readLog: () => ({ text: "", cursor: 0, latestCursor: 0 }), execute: async () => ({}) },
+    stream: fakeStream((_ctx, opts) => { capturedAnthropicOpts = opts; return [{ type: "text", text: "ok" }]; }),
+  });
+  await anthropicAgent.prompt("hi");
+  assert.equal(capturedAnthropicOpts.reasoning, undefined);
+
+  let capturedOpenAiModel = null;
+  const openAiAgent = createSerialAgent({
+    config: { endpoint: "https://api.openai.com/v1", model: "gpt", provider: "openai-completions", apiKey: "k" },
+    device: { mode: "auto", getStatus: () => status, readLog: () => ({ text: "", cursor: 0, latestCursor: 0 }), execute: async () => ({}) },
+    stream: (model, _ctx, opts) => {
+      capturedOpenAiModel = model;
+      return fakeStream(() => [{ type: "text", text: "ok" }])(model, _ctx, opts);
+    },
+  });
+  await openAiAgent.prompt("hi");
+  assert.equal(capturedOpenAiModel.compat?.maxTokensField, undefined);
+});

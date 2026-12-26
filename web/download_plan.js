@@ -17,6 +17,6 @@ export function targetDownloadPlan(args, probe) {
   if (typeof path !== "string" || !path.startsWith("/") || path.endsWith("/") || /[\x00-\x1f\x7f]/.test(path)) throw new Error("Target destination must be an absolute file path without control characters.");
   const fetch = downloader === "curl" ? 'curl -fL --progress-bar -o "$p" ' : 'wget -O "$p" ';
   const hash = checksum === "sha256sum" ? 'sha256sum "$p"' : checksum === "shasum" ? 'shasum -a 256 "$p"' : 'openssl dgst -sha256 "$p"';
-  const command = `d=${quote(path)}; test ! -e "$d" || exit 73; p=$(mktemp "$d.part.XXXXXX") || exit; printf 'LINKR_PART:%s\\n' "$p"; ${fetch}${quote(url)} || exit; h=$(${hash}) || exit; h=\${h${checksum === "openssl" ? "##* " : "%% *"}}; printf '\\nLINKR_SHA256:%s\\n' "$h"; ${sha256 ? `test "$h" = ${quote(sha256)} || exit 65; ` : ""}ln "$p" "$d" || exit; rm "$p"; printf 'LINKR_BYTES:'; wc -c < "$d"`;
+  const command = `d=${quote(path)}; test ! -e "$d" || exit 73; p=$(mktemp "$d.part.XXXXXX") || exit; printf 'LINKR_PART:%s\\n' "$p"; ${fetch}${quote(url)} || exit; h=$(${hash}) || exit; h=\${h${checksum === "openssl" ? "##* " : "%% *"}}; printf '\\nLINKR_SHA256:%s\\n' "$h"; ${sha256 ? `test "$h" = ${quote(sha256)} || exit 65; ` : ""}if ln "$p" "$d" 2>/dev/null; then rm "$p"; elif [ ! -e "$d" ]; then mv "$p" "$d" || exit; else exit 73; fi; printf 'LINKR_BYTES:'; wc -c < "$d"`;
   return { command, metadata: { destination: "target", path, url, downloader, checksum, expectedSha256: sha256 || null } };
 }

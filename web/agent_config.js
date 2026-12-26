@@ -4,6 +4,12 @@ export const AGENT_CONFIG_KEY = "linkr-agent-model";
  * server reached over loopback never leaves the machine, so it stays a normal
  * configuration; anything else is reported so the UI can ask for consent before
  * a credential is stored and transmitted. */
+function isLoopbackIpv4(host) {
+  if (!host.startsWith("127.")) return false;
+  const parts = host.split(".");
+  return parts.length === 4 && parts.every((octet) => /^\d+$/.test(octet) && Number(octet) <= 255);
+}
+
 export function endpointSecurity(endpoint) {
   let url;
   try {
@@ -16,7 +22,7 @@ export function endpointSecurity(endpoint) {
     host === "localhost" ||
     host === "::1" ||
     host.endsWith(".localhost") ||
-    /^127\./.test(host);
+    isLoopbackIpv4(host);
   const plaintext = url.protocol === "http:";
   return { plaintext, loopback, exposesKey: plaintext && !loopback };
 }
@@ -152,11 +158,11 @@ export function modelsRequest({ endpoint, apiKey = "", headers = {}, provider = 
   const requestHeaders = { ...(headers || {}) };
   if (provider === "anthropic-messages") {
     // Anthropic reads x-api-key, not a bearer token, and versions the endpoint.
-    requestHeaders["x-api-key"] = apiKey;
+    if (apiKey) requestHeaders["x-api-key"] = apiKey;
     requestHeaders["anthropic-version"] ||= "2023-06-01";
   } else if (provider === "google-generative-ai") {
     // Header rather than ?key=: a URL lands in proxy logs, a header does not.
-    requestHeaders["x-goog-api-key"] = apiKey;
+    if (apiKey) requestHeaders["x-goog-api-key"] = apiKey;
   } else if (apiKey) {
     requestHeaders["Authorization"] = `Bearer ${apiKey}`;
   }
@@ -189,29 +195,56 @@ export function parseModels(payload, provider = AGENT_PROVIDERS[0].id) {
 /* The failure kinds the panel words differently: a bad key is the user's to fix,
  * a blocked request means "type the model yourself", an empty list means the
  * service has nothing to offer. */
-export async function fetchAgentModels(config, fetchImpl = globalThis.fetch) {
+const MAX_MODELS_BYTES = 1024 * 1024;
+const MODELS_TIMEOUT_MS = 15000;
+
+export async function fetchAgentModels(config, fetchImpl = globalThis.fetch, { signal = null, timeoutMs = MODELS_TIMEOUT_MS } = {}) {
   const { url, headers } = modelsRequest(config);
+  const controller = new AbortController();
+  const forwardAbort = () => controller.abort(signal.reason);
+  signal?.throwIfAborted();
+  signal?.addEventListener("abort", forwardAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(new Error("models-timeout")), timeoutMs);
+  timer.unref?.();
   let response;
   try {
-    response = await fetchImpl(url, { method: "GET", headers });
-  } catch {
+    response = await fetchImpl(url, {
+      method: "GET",
+      headers,
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      signal: controller.signal,
+    });
+  } catch (error) {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forwardAbort);
+    if (signal?.aborted) throw signal.reason;
+    if (controller.signal.aborted) throw Object.assign(new Error("models-network"), { code: "models-network" });
     throw Object.assign(new Error("models-network"), { code: "models-network" });
   }
-  if (response.status === 401 || response.status === 403) {
-    throw Object.assign(new Error("models-unauthorized"), { code: "models-unauthorized" });
-  }
-  if (!response.ok) {
-    throw Object.assign(new Error("models-http"), { code: "models-http", status: response.status });
-  }
-  let payload;
   try {
-    payload = await response.json();
-  } catch {
-    throw Object.assign(new Error("models-format"), { code: "models-empty" });
+    if (response.status === 401 || response.status === 403) {
+      throw Object.assign(new Error("models-unauthorized"), { code: "models-unauthorized" });
+    }
+    if (!response.ok) {
+      throw Object.assign(new Error("models-http"), { code: "models-http", status: response.status });
+    }
+    if (Number(response.headers?.get?.("content-length")) > MAX_MODELS_BYTES) {
+      throw Object.assign(new Error("models-format"), { code: "models-empty" });
+    }
+    let payload;
+    try {
+      payload = await response.json();
+    } catch {
+      throw Object.assign(new Error("models-format"), { code: "models-empty" });
+    }
+    const models = parseModels(payload, config.provider);
+    if (!models.length) throw Object.assign(new Error("models-empty"), { code: "models-empty" });
+    return models;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", forwardAbort);
   }
-  const models = parseModels(payload, config.provider);
-  if (!models.length) throw Object.assign(new Error("models-empty"), { code: "models-empty" });
-  return models;
 }
 
 export function isValidEndpoint(endpoint) {
@@ -241,20 +274,21 @@ export const AGENT_DEFAULT_MAX_TOKENS = 4096;
  * between "the model refused" and "this field is too small".
  */
 export const AGENT_FIXED_CONTEXT_TOKENS = 12000;
+export const AGENT_FOCUSED_FIXED_CONTEXT_TOKENS = 6000;
 
 /* Reserve framing (256 tokens) and at least 2000 history chars at 2 chars/token,
  * rounded up. Keep the settings warning consistent with contextBudgetChars's
  * minimum retained history; lowering maxTokens still lowers this floor. */
-export function minimumUsefulContextWindow(maxTokens = 0) {
+export function minimumUsefulContextWindow(maxTokens = 0, { fixedTokens = AGENT_FIXED_CONTEXT_TOKENS } = {}) {
   const output = Number.isInteger(maxTokens) && maxTokens > 0 ? maxTokens : AGENT_DEFAULT_MAX_TOKENS;
-  return AGENT_FIXED_CONTEXT_TOKENS + output + 1280;
+  return fixedTokens + output + 1280;
 }
 
 /* 0 means "use the built-in default", which is large enough, so it is never
  * tight. Only an explicit window is judged. */
-export function isContextWindowTight(contextWindow, maxTokens = 0) {
+export function isContextWindowTight(contextWindow, maxTokens = 0, { fixedTokens = AGENT_FIXED_CONTEXT_TOKENS } = {}) {
   if (!Number.isInteger(contextWindow) || contextWindow <= 0) return false;
-  return contextWindow < minimumUsefulContextWindow(maxTokens);
+  return contextWindow < minimumUsefulContextWindow(maxTokens, { fixedTokens });
 }
 
 // 0 keeps the built-in default, so the ranges only bound what a user may set.

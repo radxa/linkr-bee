@@ -185,3 +185,76 @@ test('bounded structured summaries do not mutate the application checkpoint', ()
   assert.deepEqual(taskState,before);
 });
 
+test('compaction keeps system at index 0, starts non-system with user, and avoids consecutive assistant messages', () => {
+  const sys = { role: 'system', content: 'Trusted prompt' };
+  const input = [sys, { ...user('Check device'), linkrTaskId: 'active' }];
+  for (let i = 0; i < 20; i++) input.push(...pair(`seq-${i}`, 'z'.repeat(4000)));
+  const compact = compactAgentContext(input, 9000, {
+    taskId: 'active',
+    taskState: { plan: [{ title: 'Observe', kind: 'observation', status: 'in_progress' }], evidence: [], pendingExecutions: [], loadedSkills: ['radxa-docs'] },
+  });
+  assert.equal(compact[0].role, 'system');
+  const nonSystem = compact.filter((m) => m.role !== 'system');
+  assert.equal(nonSystem[0].role, 'user');
+  for (let i = 1; i < nonSystem.length; i++) {
+    assert.notEqual(`${nonSystem[i - 1].role}:${nonSystem[i].role}`, 'assistant:assistant');
+  }
+  const request = convertMessages({ id: 'test', provider: 'test', api: 'openai-completions', input: ['text'] },
+    { messages: compact }, {});
+  assert.equal(request[0].role, 'user');
+  checkPairs(compact);
+});
+
+test('settleAgentHistory drops orphaned leading toolResult messages', () => {
+  const orphan = {
+    role: 'toolResult', toolCallId: 'gone-call', toolName: 'read_serial_log', isError: false,
+    content: [{ type: 'text', text: 'stale' }], timestamp: 1,
+  };
+  const settled = settleAgentHistory([orphan, user('Hello')]);
+  assert.equal(settled.length, 1);
+  assert.equal(settled[0].role, 'user');
+});
+
+test('load_skill and search_radxa_docs are compacted cleanly and omittedSkills are tracked', () => {
+  const skillCall = [
+    assistant([{ type: 'toolCall', name: 'load_skill', id: 'sk-1', arguments: { name: 'radxa-docs' } }]),
+    { role: 'toolResult', toolName: 'load_skill', toolCallId: 'sk-1', isError: false, timestamp: 1,
+      content: [{ type: 'text', text: JSON.stringify({ name: 'radxa-docs', content: 'x'.repeat(2800) }) }] },
+  ];
+  const docsCall = [
+    assistant([{ type: 'toolCall', name: 'search_radxa_docs', id: 'doc-1', arguments: { query: 'uart' } }]),
+    { role: 'toolResult', toolName: 'search_radxa_docs', toolCallId: 'doc-1', isError: false, timestamp: 1,
+      content: [{ type: 'text', text: JSON.stringify({ results: Array.from({ length: 12 }, (_, i) => ({ title: `T${i}`, url: `https://docs.radxa.com/${i}`, extra: 'y'.repeat(200) })) }) }] },
+  ];
+  const compact = compactAgentContext(
+    [{ role: 'system', content: 'SYS' }, user('Docs question'), ...skillCall, ...docsCall, ...pair('latest', 'tail')],
+    4500,
+    { taskState: { plan: [], evidence: [], pendingExecutions: [], loadedSkills: ['radxa-docs'] } },
+  );
+  const text = JSON.stringify(compact);
+  assert.match(text, /omittedSkills|reloadWith|radxa-docs/);
+  assert.equal(compact[0].role, 'system');
+  assert.equal(compact[1].role, 'user');
+});
+
+test('toolExcerpt shrinks base64, links, matches, and notes in large tool results', () => {
+  const largeBase64Call = [
+    assistant([{ type: 'toolCall', name: 'read_target_file', id: 'f-1', arguments: { path: '/etc/a' } }]),
+    { role: 'toolResult', toolName: 'read_target_file', toolCallId: 'f-1', isError: false, timestamp: 1,
+      content: [{ type: 'text', text: JSON.stringify({ base64: 'QUJD'.repeat(2500), links: Array.from({ length: 12 }, (_, i) => ({ url: `https://e.test/${i}` })), matches: Array.from({ length: 8 }, (_, i) => ({ excerpt: `m${i}:` + 'x'.repeat(400) })), notes: Array.from({ length: 10 }, (_, i) => ({ text: `note-${i}` })) }) }] },
+  ];
+  const compact = compactAgentContext(
+    [{ role: 'system', content: 'SYS' }, user('Inspect'), ...largeBase64Call, ...pair('latest', 'ok')],
+    4500,
+    {},
+  );
+  const tr = compact.find((m) => m.role === 'toolResult' && m.toolCallId === 'f-1');
+  const parsed = JSON.parse(tr.content[0].text);
+  assert.equal(parsed.contextExcerpt, true);
+  assert.equal(parsed.base64, '[base64 omitted during compaction]');
+  assert.ok(parsed.links.length <= 5);
+  assert.ok(parsed.matches.length <= 4);
+  assert.ok(parsed.matches.every((m) => m.excerpt.length <= 200));
+  assert.ok(parsed.notes.length <= 3);
+});
+

@@ -409,12 +409,12 @@ fn guarded_pipeline_matches(text: &str) -> bool {
     false
 }
 
-/// The mode prompt text, matching the web's `executionModePrompt`.
+/// The mode prompt text, matching the web's `executionModePrompt` for TUI chat.
 pub fn execution_mode_prompt(mode: ExecutionMode) -> &'static str {
     match mode {
-        ExecutionMode::FullAuto => "Execution mode: Full Auto. The user authorizes direct serial execution without confirmation, except for destructive or irreversible commands, which always require their explicit approval: recursive or forced deletion, partition/filesystem tools, dd and raw device writes, flash/bootloader tooling, piping downloaded content into a shell, privilege escalation, and recursive permission changes. Unrelated text that merely mentions those tools is not affected. If such a command needs approval, ask the user instead of looking for a way around the rule.",
+        ExecutionMode::FullAuto => "Execution mode: Full Auto. The user authorizes direct serial execution without confirmation for ordinary input, except for two classes, which always require their explicit approval: destructive or irreversible commands (recursive or forced deletion, partition/filesystem tools, dd and raw device writes, flash/bootloader tooling, piping downloaded content into a shell, privilege escalation, recursive permission changes), and input the guard cannot read as one complete command line (a write that does not end the line, or a line with quoting, substitution or command separators). Unrelated text that merely mentions those tools is not affected. If such input needs approval, ask the user instead of looking for a way around the rule.",
         ExecutionMode::Auto => "Execution mode: Auto (recommended). The app automatically sends only exact allowlisted low-risk queries on a clear input line with a currently recognized shell prompt. All other input requires user approval. Destructive or irreversible commands always require approval in every mode. Do not assume shell queries are suitable until logs establish the target console state.",
-        ExecutionMode::Manual => "Execution mode: Manual. Propose commands with send_serial_input; nothing is sent until the user clicks Send.",
+        ExecutionMode::Manual => "Execution mode: Manual. Propose commands as text; nothing is sent to the target automatically.",
     }
 }
 

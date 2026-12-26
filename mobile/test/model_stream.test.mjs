@@ -179,3 +179,34 @@ test("retrying after a device command never repeats its tool or records failed e
   assert.equal(source.calls(), 3);
   assert.equal(agent.snapshot().filter(m => m.role === "assistant").length, 2);
 });
+
+test("idle stall watchdog aborts a hung stream and retries when no content was emitted", async () => {
+  let calls = 0;
+  const source = {
+    stream(_model, _context, options) {
+      const output = createAssistantMessageEventStream();
+      const attempt = ++calls;
+      if (attempt === 1) {
+        options.signal?.addEventListener("abort", () => {
+          const err = failure("Stream stalled");
+          output.push({ type: "error", reason: "error", error: err });
+          output.end(err);
+        }, { once: true });
+        return output;
+      }
+      queueMicrotask(() => {
+        const ok = message({ content: [{ type: "text", text: "Recovered after stall" }] });
+        output.push({ type: "start", partial: ok });
+        output.push({ type: "text_delta", contentIndex: 0, delta: "Recovered after stall", partial: ok });
+        output.push({ type: "done", reason: "stop", message: ok });
+        output.end(ok);
+      });
+      return output;
+    },
+  };
+  const runtime = createModelStream({ stream: source.stream, baseDelayMs: 0, idleTimeoutMs: 40 });
+  const { final } = await collect(runtime);
+  assert.equal(calls, 2);
+  assert.equal(final.stopReason, "stop");
+  assert.equal(final.content[0].text, "Recovered after stall");
+});
