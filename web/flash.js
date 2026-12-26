@@ -102,7 +102,7 @@ async function refreshPorts() {
   try {
     state.ports = await navigator.serial.getPorts();
     if (state.port && !state.ports.includes(state.port)) {
-      state.ports.push(state.port);
+      state.port = state.ports[0] || null;
     }
     if (!state.busy && !state.port && state.ports.length) state.port = state.ports[0];
     rebuildPortSelect(state.port);
@@ -315,13 +315,13 @@ function selectBoard(slug) {
   const board = state.manifest.boards.find((item) => item.slug === slug);
   state.board = board || null;
   state.image = null;
-  $("factChip").textContent = board?.chip || "读取中…";
-  $("factAddress").textContent = board?.flash_address || "读取中…";
+  $("factChip").textContent = board?.chip || (state.manifest?.source === "api" ? "—" : "读取中…");
+  $("factAddress").textContent = board?.flash_address || (state.manifest?.source === "api" ? "—" : "读取中…");
   $("factSize").textContent = board ? formatBytes(board.size) : "—";
   $("factHash").textContent = board ? shortHash(board.sha256) : "—";
   $("factHash").title = board?.sha256 || "";
   downloadButton.disabled = !board;
-  camPrep.hidden = true;
+  camPrep.hidden = !/cam/i.test(board?.slug || "");
   setProgress(0);
   if (board) setStatus(`已选择 ${board.name}。点击“连接串口并烧录”开始。`);
   updateControls();
@@ -354,7 +354,12 @@ function populateBoards(manifest) {
   if (manifest.tag) {
     link.href = `https://github.com/${repo()}/releases/tag/${manifest.tag}`;
   }
-  selectBoard(manifest.boards[0].slug);
+  if (manifest.boards.length) {
+    selectBoard(manifest.boards[0].slug);
+  } else {
+    state.board = null;
+    updateControls();
+  }
 }
 
 async function fetchBytes(url, label, expectedSize = 0) {

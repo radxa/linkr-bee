@@ -53,6 +53,31 @@ function mountGuidance() {
     return !button || button.getAttribute("aria-pressed") === "true";
   }
 
+  function closeDialog() {
+    if (!dialog) return;
+    if (typeof dialog.close === "function") dialog.close();
+    else dialog.removeAttribute("open");
+  }
+
+  async function copyText(text) {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return;
+    }
+    const helper = document.createElement("textarea");
+    helper.value = text;
+    helper.setAttribute("readonly", "");
+    helper.style.position = "fixed";
+    helper.style.opacity = "0";
+    document.body.append(helper);
+    helper.select();
+    try {
+      if (!document.execCommand("copy")) throw new Error("copy failed");
+    } finally {
+      helper.remove();
+    }
+  }
+
   function buildDialog() {
     dialog = document.createElement("dialog");
     dialog.className = "ble-guidance-dialog";
@@ -63,7 +88,7 @@ function mountGuidance() {
       const copy = event.target.closest("[data-copy]");
       if (copy) {
         try {
-          await navigator.clipboard.writeText(copy.dataset.copy);
+          await copyText(copy.dataset.copy);
           setStatus((isChinese() ? "已复制：" : "Copied: ") + copy.dataset.copy);
         } catch {
           setStatus(isChinese() ? "复制失败，请手动选择文本。" : "Copy failed; select the text manually.", true);
@@ -71,17 +96,17 @@ function mountGuidance() {
         return;
       }
       if (event.target.closest("[data-close]")) {
-        dialog.close();
+        closeDialog();
         return;
       }
       if (event.target.closest("[data-lan]")) {
-        dialog.close();
+        closeDialog();
         document.getElementById("lanModeBtn")?.click();
         setTimeout(() => document.getElementById("wsHostInput")?.focus(), 0);
       }
     });
     dialog.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") dialog.close();
+      if (event.key === "Escape") closeDialog();
     });
     return dialog;
   }

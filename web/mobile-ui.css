@@ -207,7 +207,8 @@
 .mcp-settings-body > * { min-width: 0; max-width: 100%; }
 .mcp-settings .field { margin-bottom: 0; }
 /* The no-confirmation access mode is a security decision: make it visibly red. */
-.mcp-settings select.is-danger { color: var(--danger); border-color: var(--danger); }
+.mcp-settings select.is-danger,
+.mcp-settings .select-trigger.is-danger { color: var(--danger); border-color: var(--danger); }
 .mcp-settings .password-row { display: flex; align-items: center; gap: 6px; }
 .mcp-settings .password-row input { flex: 1 1 auto; min-width: 0; }
 .mcp-settings .password-row .btn { flex: 0 0 auto; }

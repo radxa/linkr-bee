@@ -70,7 +70,7 @@
 .btn:active:not(:disabled), .icon-btn:active { transform: none; }
 .btn:focus-visible, .icon-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .btn-primary { background: var(--primary-fill); border-color: transparent; box-shadow: none; }
-.btn-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--primary-fill) 92%, var(--text)); border-color: transparent; box-shadow: none; }
+.btn-primary:hover:not(:disabled) { background: var(--primary-fill); background: color-mix(in srgb, var(--primary-fill) 92%, var(--text)); border-color: transparent; box-shadow: none; }
 .window-header :is(.btn, .icon-btn, .term-tool):hover:not(:disabled) { background: var(--btn-hover); }
 .agent-gear { background: var(--panel-3); border-color: var(--line); }
 .agent-gear-track b { box-shadow: 0 0 0 2px var(--panel-3); }

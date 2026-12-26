@@ -36,6 +36,7 @@ test("WiFi commands refuse anything the firmware parser would misread", () => {
   assert.throws(() => wifiCommand({ ssid: "Bench,5G", password: "secret" }), /comma/);
   assert.throws(() => wifiCommand({ ssid: "x".repeat(33) }), /at most 32/);
   assert.throws(() => wifiCommand({ ssid: "Bench", password: "x".repeat(65) }), /at most 64/);
+  assert.throws(() => wifiCommand({ ssid: "Bench", password: "bad\npass" }), /control/);
   assert.throws(() => wifiCommand({ ssid: "   " }), /required/);
   assert.throws(() => wifiCommand({ action: "reset", ssid: "Bench" }), /connect or off/);
 });
@@ -119,6 +120,12 @@ test("credentials never survive into a display or a tool result", () => {
   assert.doesNotMatch(accessoryChangeSummary("@w=Bench,secret", "zh-CN"), /secret/);
   assert.equal(accessoryChangeSummary("@u=9600,8,n,1,none", "en"), "Set the bridge UART to 9600,8,n,1,none");
   assert.equal(accessoryChangeSummary("@d off", "zh-CN"), "关闭 WebDAV 日志上传");
+  const webdavEn = accessoryChangeSummary("@d=http://user:pass@host/dav", "en");
+  assert.doesNotMatch(webdavEn, /user|pass/);
+  assert.match(webdavEn, /<redacted>@host\/dav/);
+  const webdavZh = accessoryChangeSummary("@d=http://user:pass@host/dav", "zh-CN");
+  assert.doesNotMatch(webdavZh, /user|pass/);
+  assert.match(webdavZh, /<redacted>@host\/dav/);
 });
 
 test("firmware replies are read as OK or as an error the model can act on", () => {

@@ -16,7 +16,9 @@ import { chromium } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
-const base = process.argv[2] || "http://127.0.0.1:8090";
+const cliArgs = process.argv.slice(2);
+const captureAll = cliArgs.includes("--all");
+const base = cliArgs.find((arg) => arg !== "--all") || "http://127.0.0.1:8090";
 const outDir = new URL("../build-demo/ui-review/", import.meta.url);
 
 const viewports = [
@@ -59,6 +61,29 @@ try {
       );
       await page.screenshot({ path: fileURLToPath(file), fullPage: false });
       console.log(`captured ${fileURLToPath(file)}`);
+      if (captureAll && (viewport.name === "desktop" || viewport.name === "phone")) {
+        const aiTab = page.locator('[data-settings-target="ai"]');
+        if (await aiTab.isVisible()) {
+          await aiTab.click();
+          await page.waitForTimeout(200);
+          const aiFile = new URL(`${appearance.lang}-${appearance.theme}-${viewport.name}-ai.png`, outDir);
+          await page.screenshot({ path: fileURLToPath(aiFile), fullPage: false });
+          console.log(`captured ${fileURLToPath(aiFile)}`);
+        }
+        const drawerClose = page.locator("#drawerClose");
+        if (viewport.name === "phone" && await drawerClose.isVisible()) {
+          await drawerClose.click();
+          await page.waitForTimeout(200);
+        }
+        const logBtn = page.locator("#uiLogToggle");
+        if (await logBtn.isVisible()) {
+          await logBtn.click();
+          await page.waitForTimeout(200);
+          const termFile = new URL(`${appearance.lang}-${appearance.theme}-${viewport.name}-terminal.png`, outDir);
+          await page.screenshot({ path: fileURLToPath(termFile), fullPage: false });
+          console.log(`captured ${fileURLToPath(termFile)}`);
+        }
+      }
       await context.close();
     }
   }

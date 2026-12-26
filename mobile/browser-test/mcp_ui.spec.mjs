@@ -566,6 +566,14 @@ test("a write tool needs on-phone approval: deny answers isError, allow executes
   const banner = page.locator("#mcpApproval");
   await expect(banner).toBeVisible();
   await expect(banner).toHaveAttribute("role", "alertdialog");
+  await expect(banner).toHaveAttribute("aria-labelledby", "mcpApprovalTitle");
+  await expect(banner).toHaveAttribute("aria-describedby", /mcpApprovalTool/);
+  await expect(banner.locator('[data-mcp="approvalDeny"]')).toBeFocused();
+  // Tab cycles cleanly inside the approval dialog.
+  await page.keyboard.press("Tab");
+  await expect(banner.locator('[data-mcp="approvalAllow"]')).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(banner.locator('[data-mcp="approvalDeny"]')).toBeFocused();
   await expect(banner.locator(".mcp-approval-title")).toHaveText(
     /An AI client requests approval|AI 请求执行操作/,
   );
@@ -664,6 +672,8 @@ test("no-confirmation access runs a write without the approval banner", async ({
   page.on("dialog", (dialog) => dialog.accept());
   await page.locator("#mcpAccess").selectOption("auto");
   await expect(page.locator("#mcpAccess")).toHaveValue("auto");
+  await expect(page.locator("#mcpAccess")).toHaveClass(/is-danger/);
+  await expect(page.locator("#mcpAccess + .select-trigger, #mcpAccess ~ .select-trigger").first()).toHaveClass(/is-danger/);
   await expect(page.locator("#mcpAutoWarning")).toBeVisible();
   await expect(page.locator("#mcpAutoWarning")).toContainText("Write approval is off");
   expect(

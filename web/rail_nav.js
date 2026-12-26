@@ -62,9 +62,9 @@ function scheduleSync() {
   requestAnimationFrame(sync);
 }
 
-const panel = document.getElementById("controlsPanel");
-if (panel) {
-  new MutationObserver(scheduleSync).observe(panel, {
+const tabStrip = document.querySelector(".settings-tabs");
+if (tabStrip) {
+  new MutationObserver(scheduleSync).observe(tabStrip, {
     subtree: true,
     attributes: true,
     attributeFilter: ["class", "hidden"],
