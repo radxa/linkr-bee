@@ -122,6 +122,60 @@ test("a tap focuses the terminal for typing", async ({ page, context }) => {
     .toContain("xterm-helper-textarea");
 });
 
+test("single tap cycles focus to reopen hidden IME and blurs when IME is visible", async ({ page, context }) => {
+  await openTerminal(page, { android: true });
+  const box = await page.locator(".xterm-screen").boundingBox();
+  const client = await context.newCDPSession(page);
+  let nextTouchId = 10;
+  const tap = async () => {
+    const id = ++nextTouchId;
+    const rect = await page.locator(".xterm-screen").boundingBox();
+    const x = rect.x + rect.width / 2;
+    const y = rect.y + Math.min(rect.height / 2, 120);
+    await client.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: [{ x, y, radiusX: 8, radiusY: 8, force: 1, id }],
+    });
+    await page.waitForTimeout(30);
+    await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  };
+
+  // Focus the textarea while the soft keyboard is still hidden.
+  await page.evaluate(() => {
+    window.__focusEvents = [];
+    const out = document.getElementById("terminalOutput");
+    out.addEventListener("focusout", () => window.__focusEvents.push("blur"), true);
+    out.addEventListener("focusin", () => window.__focusEvents.push("focus"), true);
+    window.__terminalTest.state.term.focus();
+    window.__focusEvents.length = 0;
+  });
+  await tap();
+  expect(await page.evaluate(() => window.__focusEvents)).toEqual(["blur", "focus"]);
+  expect(await page.evaluate(() => document.activeElement?.className || ""))
+    .toContain("xterm-helper-textarea");
+
+  // Simulate Android IME visible (visualViewport shrunk).
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, "height", { configurable: true, get: () => 420 });
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(page.locator("#focusTerminalButton")).toHaveAttribute("aria-pressed", "true");
+  await tap();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.className || ""))
+    .not.toContain("xterm-helper-textarea");
+
+  // After IME hides, a subsequent tap focuses the textarea again.
+  await page.evaluate(() => {
+    Object.defineProperty(visualViewport, "height", { configurable: true, get: () => 844 });
+    visualViewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(page.locator("#focusTerminalButton")).toHaveAttribute("aria-pressed", "false");
+  await page.waitForTimeout(50);
+  await tap();
+  await expect.poll(() => page.evaluate(() => document.activeElement?.className || ""), { timeout: 2000 })
+    .toContain("xterm-helper-textarea");
+});
+
 test("the keyboard button follows the keyboard, not just focus", async ({ page }) => {
   await openTerminal(page);
   const keyboardButton = page.locator("#focusTerminalButton");

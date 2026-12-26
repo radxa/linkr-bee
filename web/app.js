@@ -3372,6 +3372,36 @@ function clearTerminalTouchTimer() {
   }
 }
 
+let terminalInputRestoreTimer = 0;
+
+function terminalTextarea() {
+  return elements.terminalOutput?.querySelector(".xterm-helper-textarea") || null;
+}
+
+function unlockTerminalIme() {
+  if (terminalInputRestoreTimer) {
+    window.clearTimeout(terminalInputRestoreTimer);
+    terminalInputRestoreTimer = 0;
+  }
+  const ta = terminalTextarea();
+  if (ta) {
+    ta.readOnly = false;
+    ta.removeAttribute("inputmode");
+  }
+}
+
+function lockTerminalIme(ms = 1200) {
+  if (terminalInputRestoreTimer) {
+    window.clearTimeout(terminalInputRestoreTimer);
+  }
+  const ta = terminalTextarea();
+  if (ta) {
+    ta.readOnly = true;
+    ta.inputMode = "none";
+  }
+  terminalInputRestoreTimer = window.setTimeout(unlockTerminalIme, ms);
+}
+
 function suppressTerminalFocus(ms = 600) {
   terminalTouch.suppressClick = true;
   terminalTouch.suppressFocusUntil = performance.now() + ms;
@@ -3380,6 +3410,7 @@ function suppressTerminalFocus(ms = 600) {
 function releaseTerminalFocusSuppression() {
   terminalTouch.suppressClick = false;
   terminalTouch.suppressFocusUntil = 0;
+  unlockTerminalIme();
 }
 
 function terminalFocusSuppressed() {
@@ -3920,10 +3951,28 @@ function finishTerminalTouch(event) {
     return;
   }
   if (!wasMoved) {
+    if (softKeyboardIsVisible()) {
+      suppressTerminalFocus(1200);
+      lockTerminalIme(1200);
+      state.term?.blur();
+      for (const delay of [0, 120, 400, 800]) {
+        window.setTimeout(blurTerminalIfFocusSuppressed, delay);
+      }
+      event.preventDefault();
+      syncKeyboardButtonState();
+      return;
+    }
     releaseTerminalFocusSuppression();
-    window.requestAnimationFrame(() => {
-      if (state.connected) state.term?.focus();
-    });
+    if (state.connected) {
+      if (terminalHasFocus()) {
+        // Android IME can be hidden via its own button while the hidden
+        // textarea keeps focus. Cycle focus synchronously inside touchend so
+        // WebView retains user activation and invokes showSoftInput().
+        state.term?.blur();
+      }
+      state.term?.focus();
+    }
+    syncKeyboardButtonState();
   }
 }
 
