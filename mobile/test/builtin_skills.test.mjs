@@ -63,3 +63,35 @@ test("the Pi loop loads a skill, discovers documentation and reads evidence with
   await agent.prompt("查一下 Q8B 串口文档");
   assert.equal(round, 4);
 });
+
+test("focused profile reports unloadedRecommendedGroups on load_skill and loads web tools via load_tools", async () => {
+  let round = 0;
+  const agent = createSerialAgent({
+    toolProfile: "focused",
+    config: { endpoint: "https://model.test/v1", model: "test" },
+    device: { mode: "auto", getStatus: () => ({ sessionId: 1, connected: true }), execute: () => assert.fail("no UART") },
+    stream(model, context) {
+      round++;
+      let content;
+      if (round === 1) {
+        content = [{ type: "toolCall", id: "c1", name: "load_skill", arguments: { name: "radxa-docs" } }];
+      } else if (round === 2) {
+        const loaded = JSON.parse(context.messages.findLast(m => m.role === "toolResult").content[0].text);
+        assert.deepEqual(loaded.unloadedRecommendedGroups, ["web"]);
+        content = [{ type: "toolCall", id: "c2", name: "load_tools", arguments: { groups: ["web"] } }];
+      } else {
+        const tools = JSON.parse(context.messages.findLast(m => m.role === "toolResult").content[0].text);
+        assert.ok(tools.availableTools.includes("search_radxa_docs"));
+        assert.ok(tools.availableTools.includes("read_web_page"));
+        content = [{ type: "text", text: "Tools ready." }];
+      }
+      const message = { role: "assistant", api: model.api, provider: model.provider, model: model.id, content,
+        timestamp: Date.now(), stopReason: round < 3 ? "toolUse" : "stop",
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+      const output = createAssistantMessageEventStream();
+      output.push({ type: "done", reason: message.stopReason, message }); output.end(message); return output;
+    },
+  });
+  await agent.prompt("查一下文档");
+  assert.equal(round, 3);
+});

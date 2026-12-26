@@ -7,6 +7,34 @@ const EN = "i18n/en/docusaurus-plugin-content-docs/current/";
 const TTL = 15 * 60_000;
 const normalize = value => value.toLowerCase().replace(/[^a-z0-9+\u4e00-\u9fff]/g, "");
 const boardKey = value => normalize(value).replace(/^(?:radxa|瑞莎)/, "");
+const GENERIC_BOARD_WORDS = new Set([
+  "board", "plus", "hat", "kit", "pro", "lite", "mini", "core", "case", "io",
+  "module", "box", "compute", "radxa", "rock", "zero", "dragon", "orion",
+  "cubie", "fogwise", "airbox", "penta", "sata", "poe", "adapter", "carrier",
+  "base", "wifi", "bt",
+]);
+const STOP_WORDS = new Set([
+  "radxa", "docs", "documentation", "doc", "how", "to", "the", "for", "find",
+  "and", "or", "on", "in", "of", "a", "an", "is", "are", "my", "with", "use",
+  "using", "about", "from", "at", "by", "what", "where", "check", "get",
+  "show", "guide", "manual", "page", "help",
+]);
+function productAliases(product, { allowShortModel = false } = {}) {
+  const parts = product.name.trim().split(/\s+/).filter(Boolean);
+  const last = parts.at(-1) || "";
+  const lastKey = boardKey(last);
+  const out = [boardKey(product.name), boardKey(product.id || "")];
+  if (parts.length >= 2) {
+    const pairKey = boardKey(parts.slice(-2).join(" "));
+    if (pairKey.length >= 3 && !GENERIC_BOARD_WORDS.has(pairKey)) out.push(pairKey);
+  }
+  if (lastKey && !GENERIC_BOARD_WORDS.has(lastKey)) {
+    if (lastKey.length >= 3 || (allowShortModel && /^[a-z0-9]{2}$/i.test(lastKey) && /\d/.test(lastKey))) {
+      out.push(lastKey);
+    }
+  }
+  return [...new Set(out.filter(Boolean))];
+}
 function mentionsBoard(query, alias) {
   const pattern = [...alias].map(char => char === "+" ? "\\+" : char).join("[\\s_-]*");
   return new RegExp(`(^|[^a-z0-9+])${pattern}(?![a-z0-9+])`, "i").test(query);
@@ -19,6 +47,20 @@ const topicAliases = [
   [/供电|电源|电压|\b(?:power|voltage)\b/i, ["power", "hardware", "gpio"]],
   [/风扇|散热|温度|\b(?:fan|thermal|temperature)\b/i, ["fan", "thermal", "hardware"]],
   [/存储|硬盘|\bstorage\b/i, ["storage", "nvme", "ufs", "emmc"]],
+  [/引脚|针脚|排针|gpio/i, ["gpio", "pinout", "hardware"]],
+  [/下载|\bdownload\b/i, ["download", "install-system"]],
+  [/摄像头|相机|\b(?:camera|csi)\b/i, ["camera", "csi", "accessories"]],
+  [/显示|屏幕|hdmi|mipi|dsi/i, ["display", "hdmi", "mipi", "dsi"]],
+  [/音频|声卡|\baudio\b/i, ["audio", "sound"]],
+  [/蓝牙|\b(?:bluetooth|ble)\b/i, ["bluetooth", "bt"]],
+  [/usb|pcie|m\.2|nvme/i, ["usb", "pcie", "nvme", "storage"]],
+  [/系统配置|rsetup/i, ["system-config", "rsetup"]],
+  [/内核|驱动|编译|设备树|overlay|\b(?:kernel|driver|build)\b/i, ["low-level-dev", "kernel", "overlay", "build"]],
+  [/常见问题|故障|报错|\b(?:faq|troubleshoot)\b/i, ["faq", "troubleshoot"]],
+  [/入门|快速开始|新手|\bgetting-started\b/i, ["getting-started"]],
+  [/救砖|线刷|卡刷|edl|maskrom|spi/i, ["edl", "maskrom", "spi", "flash"]],
+  [/外设|扩展板|hat/i, ["accessories", "hat"]],
+  [/登录|密码|远程|ssh/i, ["login", "ssh", "getting-started"]],
 ];
 
 function siteUrl(value) {
@@ -41,45 +83,99 @@ const xmlText = value => value.replace(/&(amp|lt|gt|quot|apos);/g,
 /* Discovery stays client-side: only fixed public index URLs are fetched, never
  * the question, serial logs or model credentials. No search/download proxy.
  * Cache completed reads only, so one cancelled request cannot poison another. */
-export function createRadxaDocsSearch({ fetchImpl = globalThis.fetch, now = Date.now } = {}) {
+function indexEntry(url, extra = {}) {
+  const siteUrlValue = extra.siteUrl || url;
+  let pathname = "";
+  let english = false;
+  try {
+    pathname = decodeURIComponent(new URL(siteUrlValue).pathname).toLowerCase();
+  } catch {
+    try { pathname = new URL(siteUrlValue).pathname.toLowerCase(); } catch { pathname = ""; }
+  }
+  english = pathname.startsWith("/en/");
+  const pathSegments = pathname.split("/").filter(Boolean);
+  const pathTokens = pathSegments.flatMap((seg) => seg.split(/[-_]+/).filter(Boolean));
+  const normSegments = pathSegments.map(normalize);
+  return { url, siteUrl: siteUrlValue, ...extra, pathname, english, pathSegments, pathTokens, normSegments };
+}
+
+export function createRadxaDocsSearch({ fetchImpl = globalThis.fetch, now = Date.now, negativeTtlMs = 60_000 } = {}) {
   const cache = new Map();
+  const negativeCache = new Map();
+  const inflight = new Map();
+
   async function read(url, signal, maxBytes = 1024 * 1024) {
     signal?.throwIfAborted();
     const previous = cache.get(url);
     if (previous && now() - previous.time < TTL) return previous;
-    const controller = new AbortController();
-    const abort = () => controller.abort(signal.reason);
-    signal?.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(() => controller.abort(new Error("Radxa index read timed out after 15 seconds.")), 15000);
-    let reader;
-    try {
-      const response = await fetchImpl(url, { signal: controller.signal, credentials: "omit",
-        referrerPolicy: "no-referrer", redirect: "error", headers: { Accept: "application/json,application/xml,text/xml" } });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      if (Number(response.headers.get("content-length")) > maxBytes) throw new Error("Index exceeds the reading limit.");
-      reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let text = "", bytes = 0;
-      for (;;) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        bytes += value.byteLength;
-        if (bytes > maxBytes) throw new Error("Index exceeds the reading limit.");
-        text += decoder.decode(value, { stream: true });
-      }
-      text += decoder.decode();
-      controller.signal.throwIfAborted();
-      const item = { text, time: now(), fetchedAt: new Date(now()).toISOString() };
-      cache.set(url, item);
-      return item;
-    } catch (error) {
-      if (controller.signal.aborted) throw controller.signal.reason;
-      throw new Error(`Unable to read official Radxa index ${url}: ${error.message}`);
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", abort);
-      await reader?.cancel().catch(() => {});
+    const failed = negativeCache.get(url);
+    if (failed && now() - failed.time < negativeTtlMs) {
+      throw new Error(failed.message);
     }
+    let pending = inflight.get(url);
+    if (!pending) {
+      pending = (async () => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(new Error("Radxa index read timed out after 15 seconds.")), 15000);
+        timer.unref?.();
+        let reader;
+        try {
+          const response = await fetchImpl(url, { signal: controller.signal, credentials: "omit",
+            referrerPolicy: "no-referrer", redirect: "error", headers: { Accept: "application/json,application/xml,text/xml" } });
+          if (!response.ok) {
+            const remaining = response.headers?.get?.("x-ratelimit-remaining");
+            const reset = response.headers?.get?.("x-ratelimit-reset");
+            const retryAfter = response.headers?.get?.("retry-after");
+            if ((response.status === 403 || response.status === 429) && (remaining === "0" || retryAfter)) {
+              const resetNote = reset && /^\d+$/.test(reset)
+                ? ` resets at ${new Date(Number(reset) * 1000).toISOString()}`
+                : retryAfter ? ` retry after ${retryAfter}s` : "";
+              throw new Error(`HTTP ${response.status} (GitHub API rate limit exceeded;${resetNote})`);
+            }
+            throw new Error(`HTTP ${response.status}`);
+          }
+          if (Number(response.headers.get("content-length")) > maxBytes) throw new Error("Index exceeds the reading limit.");
+          reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let text = "", bytes = 0;
+          for (;;) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            bytes += value.byteLength;
+            if (bytes > maxBytes) throw new Error("Index exceeds the reading limit.");
+            text += decoder.decode(value, { stream: true });
+          }
+          text += decoder.decode();
+          const item = { text, time: now(), fetchedAt: new Date(now()).toISOString() };
+          cache.set(url, item);
+          negativeCache.delete(url);
+          return item;
+        } catch (error) {
+          const reason = controller.signal.aborted
+            ? (controller.signal.reason?.message || "Radxa index read aborted.")
+            : error.message;
+          const message = `Unable to read official Radxa index ${url}: ${reason}`;
+          if (!/exceeds the reading limit/i.test(reason)) {
+            negativeCache.set(url, { time: now(), message });
+          }
+          throw new Error(message);
+        } finally {
+          clearTimeout(timer);
+          await reader?.cancel().catch(() => {});
+          inflight.delete(url);
+        }
+      })();
+      inflight.set(url, pending);
+    }
+    if (!signal) return pending;
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener("abort", onAbort, { once: true });
+      pending.then(
+        (value) => { signal.removeEventListener("abort", onAbort); resolve(value); },
+        (error) => { signal.removeEventListener("abort", onAbort); reject(error); },
+      );
+    });
   }
 
   async function catalog(signal) {
@@ -93,24 +189,31 @@ export function createRadxaDocsSearch({ fetchImpl = globalThis.fetch, now = Date
   }
   async function published(signal) {
     const index = await read(SITEMAP, signal);
+    if (index.parsedEntries) return index.parsedEntries;
     if (!/<(?:\w+:)?urlset\b/.test(index.text)) throw new Error("Invalid published sitemap.");
     const urls = [...new Set([...index.text.matchAll(/<(?:\w+:)?loc>\s*([^<]+?)\s*<\/(?:\w+:)?loc>/g)]
       .map(match => siteUrl(xmlText(match[1]))).filter(Boolean))];
     if (!urls.length) throw new Error("Published sitemap contains no documentation routes.");
-    return { ...index, indexUrl: SITEMAP, source: "published", entries: urls.map(url => ({ url, siteUrl: url })) };
+    index.parsedEntries = { ...index, indexUrl: SITEMAP, source: "published", entries: urls.map(url => indexEntry(url, { siteUrl: url })) };
+    return index.parsedEntries;
   }
   async function repository(signal) {
     const index = await read(TREE, signal, 6 * 1024 * 1024);
+    if (index.parsedEntries) return index.parsedEntries;
     const tree = JSON.parse(index.text);
     if (!Array.isArray(tree.tree) || !/^[a-f0-9]{40,64}$/.test(tree.sha || "")) throw new Error("Invalid official source tree.");
     const entries = tree.tree.filter(item => item.type === "blob" && sourcePath(item.path) &&
       !item.path.split("/").some(part => part.startsWith("_"))).map(item => {
       const english = item.path.startsWith(EN);
       const relative = item.path.slice(english ? EN.length : 5).replace(/\/(?:README|index)\.mdx?$/i, "").replace(/\.mdx?$/i, "");
-      return { url: rawUrl(item.path, tree.sha), sourcePath: item.path,
-        siteUrl: `${SITE}/${english ? "en/" : ""}${relative}`, language: english ? "en" : "zh" };
+      return indexEntry(rawUrl(item.path, tree.sha), {
+        sourcePath: item.path,
+        siteUrl: `${SITE}/${english ? "en/" : ""}${relative}`,
+        language: english ? "en" : "zh",
+      });
     });
-    return { ...index, indexUrl: TREE, source: "repository", revision: tree.sha, incomplete: tree.truncated === true, entries };
+    index.parsedEntries = { ...index, indexUrl: TREE, source: "repository", revision: tree.sha, incomplete: tree.truncated === true, entries };
+    return index.parsedEntries;
   }
 
   return async function searchRadxaDocs({ query, board = "", language = "zh", source = "published", limit = 8, signal }) {
@@ -135,10 +238,10 @@ export function createRadxaDocsSearch({ fetchImpl = globalThis.fetch, now = Date
     signal?.throwIfAborted();
     if (index.incomplete) warnings.push("GitHub returned a truncated tree: missing results do not establish absent documentation.");
 
-    const aliases = p => [p.name, p.id || "", p.name.split(/\s+/).at(-1)].map(boardKey).filter(v => v.length >= 3);
     const wanted = boardKey(board);
-    const matched = products.filter(p => wanted ? aliases(p).includes(wanted)
-      : aliases(p).some(alias => mentionsBoard(query, alias)));
+    const aliasesFor = (p) => productAliases(p, { allowShortModel: Boolean(wanted) });
+    const matched = products.filter(p => wanted ? aliasesFor(p).includes(wanted)
+      : aliasesFor(p).some(alias => mentionsBoard(query, alias)));
     const roots = [...new Set(matched.map(p => siteUrl(p.public_urls[language])).filter(Boolean))];
     const productsByUrl = new Map();
     // Shared product pages should use the requested model's catalog label.
@@ -148,28 +251,34 @@ export function createRadxaDocsSearch({ fetchImpl = globalThis.fetch, now = Date
     }
     const boardWords = new Set(matched.flatMap(p => (p.name + " " + (p.id || "")).toLowerCase().split(/[^a-z0-9+]+/)));
     const words = (query.toLowerCase().match(/[a-z0-9+][a-z0-9+-]*/g) || [])
-      .filter(word => !boardWords.has(word) && !matched.some(p => aliases(p).includes(boardKey(word))) &&
-        !["radxa", "docs", "documentation", "how", "to", "the", "for", "find", "and"].includes(word));
+      .filter(word => !boardWords.has(word) && !matched.some(p => aliasesFor(p).includes(boardKey(word))) &&
+        !STOP_WORDS.has(word));
     const groups = [...new Set(words)].map(word => [word]);
     for (const [pattern, terms] of topicAliases) if (pattern.test(query)) groups.push(terms);
-    const hasUnmappedTopic = !groups.length && /[\u4e00-\u9fff]/.test(query.replace(/瑞莎|文档|查询|查找|请|帮我|相关|官方|资料|如何|怎么|查看|的/g, ""));
+    const hasUnmappedTopic = !groups.length && /[\u4e00-\u9fff]/.test(query.replace(/瑞莎|文档|查询|查找|请|帮我|相关|官方|资料|如何|怎么|查看|开发板|主板|说明|教程|指南|手册|介绍|首页|的/g, ""));
+    if (hasUnmappedTopic) {
+      warnings.push("Unmapped non-ASCII topic terms; retry with English path keywords or omit the topic to list board pages.");
+    }
 
-    const matches = index.entries.flatMap(entry => {
-      const english = new URL(entry.siteUrl).pathname.startsWith("/en/");
-      if (english !== (language === "en")) return [];
+    const termScore = (entry, term) => {
+      if (entry.pathSegments.includes(term)) return 12;
+      if (entry.pathTokens.includes(term)) return 10;
+      if (term.length >= 4 && entry.pathname.includes(term)) return 6;
+      return 0;
+    };
+    const matches = hasUnmappedTopic ? [] : index.entries.flatMap(entry => {
+      if (entry.english !== (language === "en")) return [];
       if (roots.length && !roots.some(root => under(entry.siteUrl, root))) return [];
       if (wanted && !roots.length) {
-        const segments = new URL(entry.siteUrl).pathname.split("/").filter(Boolean).map(normalize);
-        if (!segments.some((part, i) => part === wanted || part + (segments[i + 1] || "") === wanted)) return [];
+        if (!entry.normSegments.some((part, i) => part === wanted || part + (entry.normSegments[i + 1] || "") === wanted)) return [];
       }
-      let path = new URL(entry.siteUrl).pathname.toLowerCase();
-      try { path = decodeURIComponent(path); } catch { /* A malformed escape is not a match for decoded terms. */ }
-      const score = groups.reduce((sum, group) => sum + (group.some(term => path.includes(term)) ? 10 : 0), 0);
-      if ((groups.length && !score) || hasUnmappedTopic) return [];
+      const score = groups.reduce((sum, group) => sum + Math.max(0, ...group.map(term => termScore(entry, term))), 0);
+      if (groups.length && !score) return [];
       const product = productsByUrl.get(entry.siteUrl);
       const sourceEntry = product?.source_entries?.[language];
-      return [{ ...entry, score, title: product?.name || path.replace(/^\/en\//, "/").split("/").filter(Boolean).join(" / "),
-        ...(sourcePath(sourceEntry) ? { sourceUrl: rawUrl(sourceEntry, "main") } : {}) }];
+      const { pathname: _p, english: _e, pathSegments: _ps, pathTokens: _pt, normSegments: _ns, ...publicEntry } = entry;
+      return [{ ...publicEntry, score, title: product?.name || entry.pathname.replace(/^\/en\//, "/").split("/").filter(Boolean).join(" / "),
+        ...(sourcePath(sourceEntry) ? { sourceUrl: rawUrl(sourceEntry, index.revision || "main") } : {}) }];
     }).sort((a, b) => b.score - a.score || a.siteUrl.length - b.siteUrl.length || a.url.localeCompare(b.url));
     return { query, board, language, source: index.source, searchScope: index.source === "published" ? "published-paths" : "source-paths",
       indexUrl: index.indexUrl, indexFetchedAt: index.fetchedAt, revision: index.revision,
@@ -179,3 +288,5 @@ export function createRadxaDocsSearch({ fetchImpl = globalThis.fetch, now = Date
       note: "Navigation search, not full-text or specification evidence. Read result URLs before citing facts. Catalog coverage is incomplete; no matches do not prove no documentation. Try a model name, route keyword or repository source. Repository siteUrl values are inferred navigation hints, not verified published routes." };
   };
 }
+
+export const defaultRadxaDocsSearch = createRadxaDocsSearch();

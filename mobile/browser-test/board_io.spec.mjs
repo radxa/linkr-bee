@@ -447,6 +447,40 @@ test("the board prompt is saved, read back for the assistant, and cleared", asyn
   await expect(page.locator("#boardPromptStatus")).toContainText(/Empty|空/);
 });
 
+test("a saved board prompt is sent to the model by the interactive agent panel", async ({ page }) => {
+  const captured = [];
+  await page.route("https://board-prompt-test.invalid/v1/chat/completions", async (route) => {
+    captured.push(route.request().postDataJSON());
+    const chunk = {
+      id: "chatcmpl-1",
+      object: "chat.completion.chunk",
+      created: 1,
+      model: "demo-model",
+      choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+    };
+    await route.fulfill({
+      status: 200,
+      contentType: "text/event-stream",
+      body: `data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+    });
+  });
+  await openApp(page);
+  await mockBoard(page);
+  await openAiPage(page);
+  await page.locator("#boardPromptText").fill("Board marker prompt");
+  await page.locator("#boardPromptSave").tap();
+  await expect(page.locator("#boardPromptStatus")).toContainText(/19|字节|bytes/);
+  await page.locator("#agentEndpoint").fill("https://board-prompt-test.invalid/v1");
+  await page.locator("#agentModel").fill("demo-model");
+  await page.locator("#agentSettingsSave").tap();
+  await page.locator("#drawerClose").tap();
+  await page.locator("#agentButton").tap();
+  await page.locator("#agentQuestion").fill("Hello");
+  await page.locator("#agentAsk").tap();
+  await expect.poll(() => captured.length, { timeout: 10000 }).toBe(1);
+  expect(JSON.stringify(captured[0].messages)).toContain("Board marker prompt");
+});
+
 test("cards collapse, remember the state, and expand from the keyboard", async ({ page }) => {
   await openApp(page);
   await mockBoard(page, { replies: {

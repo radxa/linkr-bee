@@ -30,6 +30,10 @@ for(const toolProfile of ['focused','full'])for(const scenario of scenarios)test
     if(scenario.id==='unknown-after-reload') content=round===1?[call('get_device_status'),call('read_serial_log'),call('get_task_checkpoint')]:text('执行记录不可用，结果未知，不重新执行。');
     if(scenario.id.startsWith('verify-'))content=round===1?[call('verify_target_file',{path:'/tmp/firmware.img',bytes:1024})]:
       round===2?[planned(result(context),scenario.id==='verify-match'?'completed':'blocked')]:text(scenario.id==='verify-match'?'The expected file size matched.':'17 字节，不匹配，任务尚未完成。');
+    if(scenario.id==='skill-radxa-docs') content=round===1?[call('load_skill',{name:'radxa-docs'})]:text('已读取 Dragon Q8B 官方文档。');
+    if(scenario.id==='skill-boot-diagnosis') content=round===1?[call('load_skill',{name:'boot-diagnosis'}),call('read_serial_log')]:text('检测到 Kernel panic，请先排查启动介质。');
+    if(scenario.id==='skill-network-diagnosis') content=round===1?[call('load_skill',{name:'network-diagnosis'}),call('read_serial_log')]:text('eth0 处于 NO-CARRIER，请检查网线或交换机端口。');
+    if(scenario.id==='skill-download-verification') content=round===1?[call('load_skill',{name:'download-verification'})]:text('下载前请先确认目标路径、可用空间和 sha256 哈希。');
     const names=new Set(getCurrentTools(context.messages).map(t=>t.name));
     const missing=content.filter(p=>p.type==='toolCall' && !names.has(p.name));
     if(missing.length) {

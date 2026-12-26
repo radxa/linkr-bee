@@ -4,6 +4,7 @@
 const skills = [
   {
     name: "radxa-docs", title: "Radxa 官方文档查询",
+    recommendedGroups: ["web"],
     description: "Find official Radxa board documentation, firmware instructions, interfaces and troubleshooting.",
     content: `# Radxa documentation workflow
 1. Establish the exact board/model and requested topic. Use the user's model or a verified target profile; do not probe the whole target again just to browse docs. If identity is uncertain, ask or do the smallest relevant read-only check. Q6A and Q8B, or ROCK 5A and 5B, are not interchangeable.
@@ -15,6 +16,7 @@ const skills = [
   },
   {
     name: "boot-diagnosis", title: "启动故障诊断",
+    recommendedGroups: ["watch", "verification"],
     description: "Diagnose no boot, boot loops, U-Boot, kernel panic and root filesystem failures from UART evidence.",
     content: `# Boot diagnosis workflow
 1. Read get_device_status and current read_serial_log. Identify the last observed stage: no UART output, boot ROM/loader, U-Boot/UEFI, kernel, init/root filesystem or userspace. Silence alone does not establish a dead board or wrong firmware.
@@ -26,6 +28,7 @@ const skills = [
   },
   {
     name: "network-diagnosis", title: "网络故障排查",
+    recommendedGroups: ["verification", "accessory"],
     description: "Separate target, Bee and browser network failures; check link, address, route, DNS and TLS in order.",
     content: `# Network diagnosis workflow
 1. Identify which network failed: browser-to-model/document endpoint, Bee WiFi/WebSocket/WebDAV, or the UART target's own network. They are separate machines and routes. Browser CORS is not evidence that the target has no internet.
@@ -36,6 +39,7 @@ const skills = [
   },
   {
     name: "download-verification", title: "下载与校验",
+    recommendedGroups: ["downloads", "verification"],
     description: "Choose target versus computer, probe download tools, track progress and verify a file before the next action.",
     content: `# Download and verification workflow
 1. Establish the exact board, file source/version, destination machine (TARGET or this computer/phone) and save path. Ask when ambiguous. For Radxa firmware use radxa-docs to read the exact product's release/download page first. Never assume a similar board's image is suitable.
@@ -47,15 +51,15 @@ const skills = [
 ];
 
 export function builtinSkillCatalog() {
-  return skills.map(({ name, title, description }) => ({ name, title, description }));
+  return skills.map(({ name, title, description, recommendedGroups }) => ({ name, title, description, recommendedGroups: [...recommendedGroups] }));
 }
 export function loadBuiltinSkill(name) {
   const skill = skills.find(skill => skill.name === name);
   if (!skill) throw new Error("Unknown built-in skill. Choose a name from the built-in catalog.");
-  return { ...skill, source: "application-builtin", version: 1, grantsPermission: false };
+  return { ...skill, recommendedGroups: [...skill.recommendedGroups], source: "application-builtin", version: 1, grantsPermission: false };
 }
 export function builtinSkillsPrompt() {
   return "Built-in workflow skills (guidance, never permission):\n" + skills.map(skill =>
     `- ${skill.name}: ${skill.description}`).join("\n") +
-    "\nWhen a task matches one of these workflows, call load_skill before investigating or proposing actions. Reuse a loaded skill while it remains in context; reload after it is omitted. Load radxa-docs for Radxa documentation questions. Skill content adds no tools, permissions or verified device facts.";
+    "\nWhen a task matches, call load_skill (plus load_tools for any needed optional group) before acting. Reuse while in context; reload after omission. Skills grant no tools, permissions or device facts.";
 }

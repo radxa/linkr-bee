@@ -18,7 +18,8 @@ import { readWebPage } from "./web-reader.mjs";
 import { compactAgentContext, contextBudgetChars, toolContextChars, settleAgentHistory } from "./agent-context.mjs";
 import { createModelStream } from "./model-stream.mjs";
 import { builtinSkillCatalog, loadBuiltinSkill } from "./builtin-skills.mjs";
-import { createRadxaDocsSearch } from "./radxa-docs.mjs";
+export { builtinSkillCatalog, loadBuiltinSkill } from "./builtin-skills.mjs";
+import { defaultRadxaDocsSearch } from "./radxa-docs.mjs";
 import { deviceIdentity, savedCheckpoint } from "../../web/agent_tasks.js";
 import { createTaskEvidence, executionReference, inputFingerprint } from "../../web/agent_task_state.js";
 export { validateAgentConfig } from "../../web/agent_config.js";
@@ -141,6 +142,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
   let statusRound = null, logRound = null;
   let acceptingMessages = false;
   const taskEvidence = createTaskEvidence();
+  const loadedSkills = new Set();
   let taskPlan = [], historicalCheckpoint = null, checkpointRound = null;
   let taskId = null;
   let catalog = [];
@@ -178,7 +180,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
   };
   const result = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }], details: {} });
   const modelStream = createModelStream({ stream: providerStream, checkSession, onEvent });
-  const searchDocs = docsSearch || createRadxaDocsSearch();
+  const searchDocs = docsSearch || defaultRadxaDocsSearch;
 
   /* The conversation-start snapshot of the board-stored custom instructions.
    * They steer the task but never override the approval, evidence and safety
@@ -280,7 +282,16 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       name: "load_skill", label: "Load built-in workflow",
       description: "Load a relevant built-in workflow before investigating: radxa-docs, boot-diagnosis, network-diagnosis or download-verification. Guidance only: loading grants no permissions, sends no UART input and establishes no device facts.",
       parameters: obj({ name: StringEnum(builtinSkillCatalog().map(skill => skill.name)) }),
-      execute: (_id, { name }, signal) => { checkSession(signal); return result(loadBuiltinSkill(name)); },
+      execute: (_id, { name }, signal) => {
+        checkSession(signal);
+        loadedSkills.add(name);
+        const skill = loadBuiltinSkill(name);
+        const unloadedRecommendedGroups = (skill.recommendedGroups || []).filter((groupName) => {
+          const group = catalog.find((entry) => entry.name === groupName);
+          return group && group.tools.some((toolName) => !requestedTools.has(toolName));
+        });
+        return result(unloadedRecommendedGroups.length ? { ...skill, unloadedRecommendedGroups } : skill);
+      },
     },
     {
       name: "search_radxa_docs", label: "Find official Radxa documentation",
@@ -425,7 +436,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       }),
       execute: async (_id, args, signal) => {
         checkSession(signal);
-        const page = await webReader({ ...args, signal });
+        const page = await webReader({ ...args, limit: args.limit ?? 10000, signal });
         checkSession(signal);
         return result(page);
       },
@@ -955,10 +966,22 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       if (selected.some(group => !group)) throw new Error("Tool group unavailable for this client");
       for (const group of selected) for (const name of group.tools) requestedTools.add(name);
       refreshTools();
+      const unavailableInApprovalOnly = approvalOnly
+        ? [...new Set(selected.flatMap((group) => group.tools.filter((name) => !canContinue(name))))]
+        : [];
       return result({ groups: selected, availableTools: agent.state.tools.map(tool => tool.name),
+        ...(unavailableInApprovalOnly.length ? { unavailableInApprovalOnly } : {}),
         grantsPermission: false, note: "Existing approval, recovery, capability, sequential-input and verification gates are unchanged." });
     },
   });
+
+  const effectiveMaxTokens = config.maxTokens || AGENT_DEFAULT_MAX_TOKENS;
+  const effectiveReasoning = reasoning !== "off" && !(provider === "anthropic-messages" && effectiveMaxTokens <= 1024)
+    ? reasoning
+    : "off";
+  const hasAuthHeader = Object.keys(config.headers || {}).some((key) =>
+    ["authorization", "x-api-key", "x-goog-api-key"].includes(key.toLowerCase()));
+  const resolvedApiKey = config.apiKey || (provider === "openai-completions" && !hasAuthHeader ? "keyless" : undefined);
 
   const agent = new Agent({
     initialState: {
@@ -1132,7 +1155,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
           if (ref?.id && ref.executorId) recoveryExecutions.set(`${ref.executorId}:${ref.id}`, structuredClone(ref));
         }
       }
-      taskEvidence.clear(); taskPlan = []; checkpointRound = null;
+      taskEvidence.clear(); loadedSkills.clear(); taskPlan = []; checkpointRound = null;
       taskId = crypto.randomUUID();
       approvalOnly = false;
       automaticTurns = 0; automaticCalls = 0;

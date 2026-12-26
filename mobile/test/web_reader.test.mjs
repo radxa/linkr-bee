@@ -62,3 +62,36 @@ test("raw Markdown and config examples retain indentation and blank lines", asyn
     fetchImpl: async () => new Response(source, { headers: { "Content-Type": "text/plain" } }) });
   assert.equal(page.text, source);
 });
+
+test("case-insensitive Content-Type, MDX imports_resolve_to links, 404 wording, and paging cache", async () => {
+  const mixed = await readWebPage({
+    url: "https://docs.example.org/plain",
+    fetchImpl: async () => new Response("hello world", { headers: { "Content-Type": "Text/Plain; charset=utf-8" } }),
+  });
+  assert.equal(mixed.text, "hello world");
+
+  const rev = "b".repeat(40);
+  const mdx = `import Part from "../../common/_partial/uart.mdx";\n\n# Guide\n`;
+  const mdxPage = await readWebPage({
+    url: `https://raw.githubusercontent.com/radxa-docs/docs/${rev}/docs/dragon/q8b/guide.mdx`,
+    fetchImpl: async () => new Response(mdx, { headers: { "Content-Type": "text/plain" } }),
+  });
+  assert.ok(
+    mdxPage.links.some(link => link.url.includes(`raw.githubusercontent.com/radxa-docs/docs/${rev}/docs/common/_partial/uart.mdx`)),
+    `expected pinned import link, got ${JSON.stringify(mdxPage.links)}`,
+  );
+
+  await assert.rejects(
+    readWebPage({ url: "https://docs.example.org/missing", fetchImpl: async () => new Response("nope", { status: 404 }) }),
+    (err) => /HTTP 404/.test(err.message) && !/CORS/.test(err.message),
+  );
+
+  let fetches = 0;
+  const cachedFetch = async () => {
+    fetches++;
+    return new Response("x".repeat(12000), { headers: { "Content-Type": "text/plain" } });
+  };
+  await readWebPage({ url: "https://docs.example.org/paged", fetchImpl: cachedFetch, offset: 0, limit: 5000 });
+  await readWebPage({ url: "https://docs.example.org/paged", fetchImpl: cachedFetch, offset: 5000, limit: 5000 });
+  assert.equal(fetches, 1, "second page should reuse cached response");
+});

@@ -22,6 +22,8 @@ test.beforeEach(async ({ page }) => {
      * accessory advertises them; without them the tools refuse to run. */
     state.mgmtCapabilities = 1 | 2 | (1 << 4);
     setConnected(true);
+    /* These tests mock only WiFi/WebDAV/UART management commands, not @p get. */
+    state.features.prompt = false;
   });
   await page.locator("#agentButton").click();
   await page.locator("#agentSettingsButton").click();

@@ -23,26 +23,26 @@
     "standardwebhooks": "1.4.1"
   },
   "sources": {
+    "mobile/src/builtin-skills.mjs": "b8e5210423076ce312ec625684a410a3ed8b7be0f3fd2b3251f76bc522b8d805",
     "web/device_profile.js": "a6f0926ee5fd79c86a0020db91605b40ac07383f632c842d5c07e0cfb6236929",
     "web/agent_config.js": "e01de5c996f55c2efe58dcfb1a496034eacfb03b427ac8f7976cf0638b99cb5a",
     "web/serial_observation.js": "4033912cf0cde1bbde2906f3e8c2af67328685dba8ba3e30dd8d72ba13efde89",
     "web/command_policy.js": "940328bac02f22c29df6beb7d2d16bcc7654408ddac3bc5401c97b0539ebcad9",
     "web/agent_execution_policy.js": "909ae7f01289eb52482cf79922bb856516a5a6aa2d21fee146bbdd718f13a5a2",
-    "mobile/src/builtin-skills.mjs": "9cd9cb2ffdcb81710c62ce9204df285b3ddec881d6aff79dfd5eea9a65338f90",
-    "mobile/src/agent-prompt.mjs": "f27abdeefe1aea8586b10df5a0511b5d1527708756ebc1b087e75c779273974a",
+    "mobile/src/agent-prompt.mjs": "d5f24755d9b1e68bc04063ebb3fd7d8fd0f6048649bb1222fe18b9d172e91fde",
     "mobile/src/agent-tool-groups.mjs": "1609bfca16a5086adefbeabba1d2823b9f1b7ba5d703a8961acd390104ae1a5e",
     "web/download_plan.js": "14b671a194c5e7fa605e7585a2e758733c1cdc5bafe816b6881a8dfa54480371",
     "web/target_files.js": "cc6085e526f699e91672a9bf5036ef74a3fac27f8289e3cf234b9012bcfbde16",
     "web/target_verify.js": "8293c4f3f6fac047b77ddeee98730d5837b88884a730512b6326d6ba3dd5b540",
     "web/serial_watch.js": "e24f5d6c50e1dd5596557f3d7a79166fb5f87f81afcb43b7d76361d9c43caafa",
-    "mobile/src/web-reader.mjs": "d3c7dadb8bda6dcf5530b82818fe9553a24b084da18535c39b31c6d1db869168",
+    "mobile/src/web-reader.mjs": "b60acc40d97f4ed0eaf78f493fbe4ab9b3e56acbbe03e5557b37c7c6554582c3",
     "mobile/src/agent-context.mjs": "184cad3271ba69dfc3a9a81dadbf4427d8b31be455dd39ba9024bcab1021eace",
     "mobile/src/model-stream.mjs": "e7a1f6a6563132ff2940a35db70f19d684bba5bab608bb5ccac5184a47569240",
-    "mobile/src/radxa-docs.mjs": "ca964357173b831e2b661694ba7c4d844648db7f2d9e4dc2e8da045170dea9da",
+    "mobile/src/radxa-docs.mjs": "66154326e82b87c45eea897f43453c74af6a4c82902c03d7d98ea909056931c7",
     "web/agent_tasks.js": "991474ce5e3703c5a34b7162e623c2aed2eab3c00e3b523fdbf8f19449858594",
     "web/agent_task_state.js": "afc1606232d865171147ed1f35ad45f42dcb4706af4ef34a26a4d7c06982aaf4",
-    "mobile/src/pi-agent.mjs": "4c03630e4445919202505aa975c91be857cd0eede8868aae4f4b21254fa2a57e",
-    "mobile/src/agent-runtime.mjs": "485643cb60ba92dae424f123ab2b0a39e711b9786cbbe520556cf21ec83f3676"
+    "mobile/src/pi-agent.mjs": "53a24e824e0e6589353f2412aacd6e39a3861b7159c0a27920e22b1c6e37a3b1",
+    "mobile/src/agent-runtime.mjs": "ab508721b5ca41d8d793cbba1f247a89741fae6af802fd92df6ff519c0086b84"
   },
-  "sha256": "122495c888c6481ef8e3365bc2f88cf125f7c7f1466781880f6b099425d67df0"
+  "sha256": "ca93038d7fdcc545ac3bc9d5ab1361f849e2d463d1e37f56ec491ef719b67cfa"
 }

@@ -146,6 +146,8 @@ const labels = {
   "skill-network-diagnosis": ["网络故障排查", "Network diagnosis"],
   "skill-download-verification": ["下载与校验", "Download and verification"],
   skillLoaded: ["已加载处理流程，后续操作遵循当前执行档位。", "Workflow loaded. Actions still follow the current execution mode."],
+  boardPromptActive: ["已启用板载提示词", "Board prompt active"],
+  activeSkillsLabel: ["技能", "Skills"],
   "docs-published": ["Radxa 文档站", "Published Radxa documentation"],
   "docs-repository": ["Radxa 官方文档源码", "Official Radxa documentation source"],
   docsNavigation: ["已查找文档入口，需读取正文确认适用条件。", "Found documentation links; read the pages to check applicable conditions."],
@@ -210,6 +212,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       </details>
       <div class="agent-actions"><button class="btn" type="button" id="agentProbe" data-ai="refreshProfile"></button><button class="btn" type="button" id="agentExport" data-ai="exportReport"></button><button class="btn" type="button" id="agentForget" data-ai="forgetTasks"></button></div>
       <div id="agentTasks"></div><p id="agentStorageError" role="status"></p></details>
+    <div id="agentActiveContext" class="agent-active-context" aria-live="polite" hidden></div>
     <div id="agentMessages" class="agent-messages" role="log" aria-live="polite" tabindex="-1"><p class="agent-empty" data-ai="empty"></p></div>
     <p id="agentResidentStatus" class="agent-status" role="status" hidden></p>
     <p id="agentStatus" class="agent-status" role="status"></p>
@@ -235,6 +238,25 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
   button.setAttribute("aria-pressed", "false");
   const $ = (id) => dialog.querySelector(`#${id}`);
   const messages = $("agentMessages");
+  const activeContext = $("agentActiveContext");
+  const activeSkills = new Set();
+  let boardPromptActive = false;
+  function renderActiveContext() {
+    if (!activeContext) return;
+    const badges = [];
+    if (boardPromptActive) badges.push(text("boardPromptActive"));
+    for (const skill of activeSkills) {
+      const key = `skill-${skill}`;
+      badges.push(Object.prototype.hasOwnProperty.call(labels, key) ? text(key) : skill);
+    }
+    activeContext.hidden = badges.length === 0;
+    activeContext.replaceChildren(...badges.map((label) => {
+      const chip = document.createElement("span");
+      chip.className = "agent-context-chip";
+      chip.textContent = label;
+      return chip;
+    }));
+  }
   const jumpLatest = $("agentJumpLatest");
   /* A reader who is looking at the end of the transcript wants the next tool row
    * in view; one who scrolled back up is reading history and must not be dragged
@@ -856,13 +878,26 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
           if (event.toolName === 'get_task_checkpoint') preview = (value.observations || []).map(ref =>
             `${ref.id} · ${ref.availability} · ${ref.outcome}${ref.waitingFor ? ' · '+ref.waitingFor : ''}`).join('\n') ||
             (getLang().startsWith('zh') ? '没有待恢复的执行记录' : 'No pending execution references');
-          if (event.toolName === "load_skill") preview = `${text(`skill-${value.name}`)}\n${text("skillLoaded")}`;
+          if (event.toolName === "load_skill") {
+            activeSkills.add(value.name);
+            renderActiveContext();
+            const skillKey = `skill-${value.name}`;
+            const skillTitle = Object.prototype.hasOwnProperty.call(labels, skillKey) ? text(skillKey) : (value.title || value.name);
+            preview = `${skillTitle}\n${text("skillLoaded")}`;
+          }
           if (event.toolName === "load_tools") preview = `${text('toolsLoaded')}${value.groups.map(group=>group.name).join(', ')}\n${text('toolsNotExecuted')}`;
-          if (event.toolName === "search_radxa_docs") preview = [
-            text(`docs-${value.source}`),
-            value.results?.length ? value.results.map(item => `${item.title}\n${item.url}`).join("\n\n") : text("noMatches"),
-            ...(value.warnings || []), text("docsNavigation"),
-          ].filter(Boolean).join("\n");
+          if (event.toolName === "search_radxa_docs") {
+            const meta = [
+              value.matchedBoards?.length ? value.matchedBoards.join(", ") : "",
+              Number.isInteger(value.totalMatches) ? `${value.results?.length || 0}/${value.totalMatches}` : "",
+              value.revision ? String(value.revision).slice(0, 7) : "",
+            ].filter(Boolean).join(" · ");
+            preview = [
+              [text(`docs-${value.source}`), meta].filter(Boolean).join(" · "),
+              value.results?.length ? value.results.map(item => `${item.title}\n${item.url}`).join("\n\n") : text("noMatches"),
+              ...(value.warnings || []), text("docsNavigation"),
+            ].filter(Boolean).join("\n");
+          }
           if (event.toolName === "read_web_page") preview = [value.title, value.url,
             Number.isInteger(value.offset) && `${text('readRange')}: ${value.offset}–${value.nextOffset} / ${value.totalCharacters}`,
             value.matchFound === false && text('noMatches'),
@@ -1011,6 +1046,8 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
         const customInstructions = readBoardPrompt
           ? await readBoardPrompt().catch(() => "")
           : "";
+        boardPromptActive = Boolean(String(customInstructions || "").trim());
+        renderActiveContext();
         runner = await createSerialAgent({ config, device, customInstructions, foreground: true,
           /* Accessory changes go through the same tool row: the card asks for
            * one explicit approval and the executed command is then shown as
@@ -1407,6 +1444,14 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       } finally { bindingController = null; bindingAutomatic = false; clearTimeout(timer); setBusy(false); refreshHistory(); }
     },
     /* A changed configuration means a different model and a fresh context. */
+    boardPromptChanged() {
+      if (!busy && !isResidentBusy()) {
+        runner = null;
+        fingerprint = "";
+      }
+      boardPromptActive = false;
+      renderActiveContext();
+    },
     settingsChanged() {
       stop(undefined, { preserveConversation: false });
       clearCurrentSession();
