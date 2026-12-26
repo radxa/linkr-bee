@@ -140,8 +140,52 @@
   .keys-expanded .terminal-key-scroll {
     display: grid;
     grid-template-rows: repeat(2, 48px);
-    grid-auto-flow: column;
+    grid-auto-flow: column dense;
     grid-auto-columns: max-content;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation {
+    display: grid;
+    grid-row: 1 / span 2;
+    grid-template-columns: repeat(3, minmax(48px, 1fr));
+    grid-template-rows: repeat(2, 48px);
+    gap: 5px;
+    padding: 0;
+    align-self: stretch;
+    order: 50;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation button {
+    order: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="Home"] {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="ArrowUp"] {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="End"] {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="ArrowLeft"] {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="ArrowDown"] {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="ArrowRight"] {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  @media (max-width: 380px) {
+    .keys-expanded .terminal-key-scroll .terminal-navigation {
+      grid-template-columns: repeat(3, minmax(44px, 1fr));
+    }
   }
   .terminal-card .terminal-input-hint { display: none; }
   .agent-advanced-settings > summary { min-height: 48px; box-sizing: border-box; }
