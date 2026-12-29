@@ -360,7 +360,7 @@ C31 100 nF 必须去掉；GPIO12–17 被 FH4 封装内 flash 占用）。
 
 ## SBC UART 设置
 
-桥在启动时应用 picocom/minicom 风格的 UART 配置。默认为：
+首次启动或重置串口设置后，桥接器使用以下编译期默认值：
 
 - `115200,8,N,1,none`
 - 波特率：`CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE`
@@ -393,26 +393,21 @@ OK uart=115200,8,N,1,none
 ERR format: @u=115200,8,n,1,n
 ```
 
-#### 跨重启保留串口设置
+### 跨重启保留串口设置
 
-`CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG` 会把主机通过 `@u=` 应用的设置写进
-settings 分区，并在开机、任何桥接线程读接收环之前恢复。这是**安装现场**的属性，
-不是发布版本的属性：正式板关闭该选项、始终使用编译期默认值，只有 WROOM 开发板在
-板级配置（`boards/esp32_devkitc_esp32_procpu.conf`）里打开。控制台跑 1500000 的
-台架因此断电重启后不会退回默认速率、再刷一屏乱码。
+所有板型默认启用 `CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG`。串口成功应用
+`@u=` 后，桥接器将全部五项参数写入 settings 分区的 `linkr/uart`，下次启动时在
+桥接线程开始工作前恢复。若自定义固件只需临时生效，可将此选项设为 `n`。
 
-- `@u default` 恢复编译期默认值并删除保存的记录。
-- 恢复出厂会擦除整个 settings 分区，保存的记录一并清除。
-- 记录被截断、版本不符，或速率超出 `@u=` 接受范围时按“没有记录”处理，使用板级
-  默认值；记录能解码但 `uart_configure()` 拒绝时，同样回退到默认值。
-- 管理服务走 BLE，保存的值不会把主机挡在门外：`@u=` 和 `@u default` 始终可用。
-
+- 串口输出乱码时，仍可通过 BLE 发送 `@u?` 查询当前设置。
+- `@u default` 恢复编译期默认值并删除保存的记录。恢复出厂也会清除该记录。
+- 记录缺失、格式错误或版本不支持时，沿用默认值。驱动拒绝保存的配置时，桥接器会重新应用默认值。
+- 写入失败时，新设置在本次运行中仍然生效。`OK uart=` 表示当前生效的参数，存储错误见固件日志。
 
 ### 按需自动波特率（ESP32-WROOM）
 
-WROOM 构建支持 `CONFIG_LINKR_BLE_BRIDGE_UART_AUTOBAUD`，但板级默认关闭
-（`=n`），发布镜像不会自行改写串口参数。需要时在构建中显式打开；即使打开，
-检测器启动后也保持 idle，不会自动跟随线速率，需要时再启动：
+WROOM 构建默认关闭 `CONFIG_LINKR_BLE_BRIDGE_UART_AUTOBAUD`。启用后，检测器
+仍需手动启动。检测结果只对本次运行生效。要在下次开机时沿用该速率，请用 `@u=` 保存。
 
 ```text
 @a?          查询：OK autobaud state=idle|running baud=... timeout_ms=5000
@@ -681,7 +676,7 @@ UTF-8 会被拒绝。当前固件的名称只用于显示：主机必须按 Mana
 | 短形式 | 长形式 | 说明 |
 |--------|--------|------|
 | `@u?` | `@linkr uart?` | 查询 UART 设置 |
-| `@u=baud,data,parity,stop,flow` | `@linkr uart=...` | 设置 UART 模式 |
+| `@u=baud,data,parity,stop,flow` | `@linkr uart=...` | 应用并保存 UART 设置 |
 | `@u default` | `@linkr uart default` | 恢复编译期模式并删除保存值 |
 
 ### 自动波特率命令（ESP32-WROOM）

@@ -160,23 +160,15 @@ config LINKR_BLE_BRIDGE_UART_BAUD_RATE
 config LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG
 	bool "Remember the bridge UART configuration across reboots"
 	depends on SETTINGS
-	default n
+	default y
 	help
-	  Keep the line settings a host applied with @u= in the settings
-	  partition and restore them at boot, so a board whose console runs at
-	  a rate other than CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE does not
-	  come back at the compile-time default after every power cycle.
+	  Save the baud rate, data bits, parity, stop bits and flow control
+	  applied with @u= and restore them at boot on every board. Without
+	  a usable record the bridge uses its build-time defaults.
 
-	  This is a property of the installation, not of the firmware release:
-	  the official boards keep it off and stay on the compile-time default,
-	  and a target that is swapped for a different console rate has to be
-	  reset with @u default. The WROOM development board turns it on in its
-	  board conf.
-
-	  A stored value cannot lock anyone out: the Management Service runs
-	  over BLE, not this port, so @u= or @u default still answers, and a
-	  factory reset erases the settings partition. A record that fails to
-	  decode or configure is ignored and the board default is used.
+	  Send @u default over the management service to restore the defaults
+	  and forget the saved settings. A factory reset also clears them.
+	  Disable this option for builds that need session-only changes.
 
 config LINKR_BLE_BRIDGE_UART_AUTOBAUD
 	bool "Enable on-demand bridge UART line-rate detection"

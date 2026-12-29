@@ -296,7 +296,8 @@ static atomic_t uart_reliable_drop_no_conn;
  * was a LOG_WRN that the board's ERR-only log level swallowed, so upstream
  * loss was completely unobservable on this board. */
 static atomic_t uart_queue_dropped;
-static struct uart_config active_uart_config = {
+static struct uart_config active_uart_config;
+static const struct uart_config default_uart_config = {
 	.baudrate = CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE,
 	.parity = DEFAULT_UART_PARITY,
 	.stop_bits = DEFAULT_UART_STOP_BITS,
@@ -1567,6 +1568,40 @@ static int apply_uart_config(const struct uart_config *cfg)
 	return err;
 }
 
+#if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG)
+static void restore_uart_config(void)
+{
+	struct uart_config saved;
+	int err = linkr_uart_cfg_restore(&saved);
+
+	if (err != 0) {
+		if (err < 0) {
+			LOG_WRN("Saved UART config unreadable: %d", err);
+		}
+		return;
+	}
+
+	/* Reconfiguring clears both the hardware FIFO and the receive ring.
+	 * Keep early boot output when the saved settings are already in use. */
+	if (saved.baudrate == default_uart_config.baudrate &&
+	    saved.data_bits == default_uart_config.data_bits &&
+	    saved.parity == default_uart_config.parity &&
+	    saved.stop_bits == default_uart_config.stop_bits &&
+	    saved.flow_ctrl == default_uart_config.flow_ctrl) {
+		return;
+	}
+	err = apply_uart_config(&saved);
+	if (err) {
+		/* A driver can change some fields before rejecting another. */
+		LOG_WRN("Saved UART config rejected: %d", err);
+		err = apply_uart_config(&default_uart_config);
+		if (err) {
+			LOG_ERR("Restoring UART defaults failed: %d", err);
+		}
+	}
+}
+#endif
+
 #if LINKR_UART_AUTOBAUD
 /*
  * uart_autobaud.c is a separate translation unit and must not reach into this
@@ -2241,20 +2276,14 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 		 * the BLE-name reset, the RAM/port state is put back if the
 		 * record cannot be deleted: the answer must describe what the
 		 * next boot will actually do. */
-		const struct uart_config defaults = {
-			.baudrate = CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE,
-			.parity = DEFAULT_UART_PARITY,
-			.stop_bits = DEFAULT_UART_STOP_BITS,
-			.data_bits = DEFAULT_UART_DATA_BITS,
-			.flow_ctrl = DEFAULT_UART_FLOW_CONTROL,
-		};
+#if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG)
 		struct uart_config previous;
 
 		k_mutex_lock(&uart_config_lock, K_FOREVER);
 		previous = active_uart_config;
 		k_mutex_unlock(&uart_config_lock);
-
-		err = apply_uart_config(&defaults);
+#endif
+		err = apply_uart_config(&default_uart_config);
 		if (err) {
 			(void)send_control_response(conn,
 						    "ERR uart_configure=%d\r\n",
@@ -2970,7 +2999,7 @@ int main(void)
 #if !IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_TEST_UART_LOOPBACK_VERIFY)
 	uart_irq_callback_user_data_set(bridge_uart, uart_rx_irq_callback, NULL);
 #endif
-	err = apply_uart_config(&active_uart_config);
+	err = apply_uart_config(&default_uart_config);
 	if (err) {
 		LOG_ERR("Bridge UART configuration failed: %d", err);
 		return err;
@@ -3083,32 +3112,8 @@ int main(void)
 #endif
 
 #if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG)
-	/*
-	 * The port was opened with the board default before the settings area
-	 * was ready, because it has to be programmed before anything reads
-	 * it. Now that the store answers, put back the line settings the last
-	 * host applied. Nothing has drained the ring yet: every bridge thread
-	 * waits on bridge_start_sem.
-	 */
-	{
-		struct uart_config saved;
-
-		err = linkr_uart_cfg_restore(&saved);
-		if (err == 0) {
-			if (apply_uart_config(&saved) == 0) {
-				LOG_INF("UART restored: %u,%u,%u,%u,%u",
-					saved.baudrate, saved.data_bits,
-					saved.parity, saved.stop_bits,
-					saved.flow_ctrl);
-			} else {
-				LOG_WRN("Saved UART config rejected; keeping "
-					"the board default %u",
-					CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE);
-			}
-		} else if (err != 1) {
-			LOG_WRN("Saved UART config unreadable: %d", err);
-		}
-	}
+	/* Settings are ready and the bridge threads still wait on bridge_start_sem. */
+	restore_uart_config();
 #endif
 
 	err = linkr_identity_init();

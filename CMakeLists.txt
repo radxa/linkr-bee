@@ -42,7 +42,6 @@ target_sources(app PRIVATE
   src/uart_autobaud.c
   src/uart_rmt_span.c
   src/uart_bulk_tx.c
-  src/uart_cfg_store.c
   src/wifi.c
   src/ws_bridge.c
   # Board status LED, optocoupler switch and IR remote. Every file compiles to
@@ -60,6 +59,7 @@ target_sources(app PRIVATE
   src/linkr_ws2812.c
 )
 target_sources_ifdef(CONFIG_LINKR_BLE_BRIDGE_WATCHDOG app PRIVATE src/watchdog.c)
+target_sources_ifdef(CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG app PRIVATE src/uart_cfg_store.c)
 
 # HTTP service resources live in named iterable sections (WebSocket bridge).
 zephyr_linker_sources(SECTIONS sections-rom.ld)

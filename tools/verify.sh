@@ -30,13 +30,7 @@ for board in $boards; do
   else
     grep -qx 'CONFIG_LINKR_BLE_BRIDGE_WEBDAV=y' "$config"
   fi
-  # Only the WROOM development board remembers the line settings a host
-  # applied; every other board stays on its compile-time default.
-  if [ "$board" = "esp32_devkitc/esp32/procpu" ]; then
-    grep -qx 'CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG=y' "$config"
-  else
-    grep -qx '# CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG is not set' "$config"
-  fi
+  grep -qx 'CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG=y' "$config"
   grep -qx 'CONFIG_NETWORKING=y' "$config"
   grep -qx '# CONFIG_WIFI_STA_AUTO_DHCPV4 is not set' "$config"
   grep -qx 'CONFIG_NET_TCP=y' "$config"
@@ -125,6 +119,7 @@ for board in $boards; do
     # against the C5 register definitions with a pixel on the first GPIO bank.
     west build -p always -d "$build_dir-rgb" -b "$board" "$repo_dir" -t app -- \
       -DEXTRA_DTC_OVERLAY_FILE="$repo_dir/tests/esp32c5_rgb.overlay"
+    grep -qx 'CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG=y' "$build_dir-rgb/zephyr/.config"
   fi
   # The S3 target has two variants: the default build makes no PSRAM
   # assumption (so it runs on 8 MB-flash modules with or without a 2 MB part),
@@ -152,6 +147,7 @@ for board in $boards; do
       -DEXTRA_CONF_FILE="$repo_dir/boards/esp32s3_devkitc_esp32s3_procpu_n16r8.conf" \
       -DEXTRA_DTC_OVERLAY_FILE="$repo_dir/boards/esp32s3_devkitc_esp32s3_procpu_n16r8.overlay"
     n16r8_config="$n16r8_dir/zephyr/.config"
+    grep -qx 'CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG=y' "$n16r8_config"
     python3 "$repo_dir/tools/esp_simpleboot_image.py" --check "$n16r8_dir/zephyr/zephyr.bin"
     for variant in "$build_dir" "$n16r8_dir"; do
       grep -qx 'CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS=y' "$variant/zephyr/.config"
@@ -221,6 +217,9 @@ for board in $boards; do
       -DEXTRA_CONF_FILE="$repo_dir/boards/esp32s3_devkitc_esp32s3_procpu_n16r8.conf" \
       -DEXTRA_DTC_OVERLAY_FILE="$repo_dir/boards/esp32s3_devkitc_esp32s3_procpu_n16r8.overlay;$repo_dir/boards/yd_esp32s3_uart0.overlay;$repo_dir/boards/yd_esp32s3_rgbw.overlay"
     bench_dts="$build_dir-n16r8-bench/zephyr/zephyr.dts"
+    for variant in "$build_dir-uart0" "$build_dir-rgbw" "$build_dir-n16r8-bench"; do
+      grep -qx 'CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG=y' "$variant/zephyr/.config"
+    done
     grep -Fq 'zephyr,linkr-ble-uart = &uart0;' "$bench_dts"
     sed -n '/uart1: /,/};/p' "$bench_dts" | grep -Fq 'status = "disabled";'
     sed -n '/linkr_rgb: linkr-rgb {/,/};/p' "$bench_dts" |

@@ -81,8 +81,11 @@ retained-transcript view. They do not represent a live hardware session.*
 
 ![English serial settings preview](../assets/screenshots/linkr-bee-terminal-controls-en.jpg)
 
-- **UART** changes the accessory's actual serial format. Disable hardware flow
-  control unless both CTS and RTS are wired and the target uses them.
+- **UART** changes the accessory's serial format. Every board saves the baud
+  rate, data bits, parity, stop bits and flow control across power cycles.
+  Use the management command `@u default` to clear the saved settings and
+  restore `115200,8,N,1,none`. Leave hardware flow control off unless both
+  CTS and RTS are wired and the target uses them.
 - **Enter key** selects raw, CR, LF, or CRLF. Use the target's convention rather
   than enabling local echo to compensate for a wrong line ending.
 - **Local echo** displays what you type locally. Leave it off for shells that
@@ -188,9 +191,7 @@ preview as a real-device result.
   an SSH PTY; bootloaders and custom consoles may not support the shell resize
   command. Native phone apps keep the remote tty size unchanged when the soft
   keyboard opens or closes; only the local WebView is resized.
-- If output is garbled, check UART framing and ground before changing fonts. On
-  the WROOM development board the rate a host sets with `@u=` survives a reboot;
-  `@u default` returns to the board's built-in 115200.
+- If output is garbled, check UART framing and ground before changing fonts.
 - If output works but input does not, check target RX to Bee TX and the flow-control
   setting. Local echo alone does not prove the target received a byte.
 

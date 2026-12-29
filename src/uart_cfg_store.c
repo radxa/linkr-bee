@@ -45,12 +45,10 @@ bool linkr_uart_cfg_decode(const uint8_t *buf, size_t len,
 	if (buf[0] != UART_CFG_VERSION) {
 		return false;
 	}
-	/* Bounds mirror what parse_uart_line() accepts, plus the framing the
-	 * hardware enum offers; a value outside them cannot come from this
-	 * firmware and is treated as no record at all. */
+	/* Only restore framing that parse_uart_line() can produce. */
 	if (buf[1] > UART_CFG_DATA_BITS_8 ||
-	    buf[2] > UART_CFG_PARITY_SPACE ||
-	    buf[3] > UART_CFG_STOP_BITS_2 ||
+	    buf[2] > UART_CFG_PARITY_EVEN ||
+	    (buf[3] != UART_CFG_STOP_BITS_1 && buf[3] != UART_CFG_STOP_BITS_2) ||
 	    buf[4] > UART_CFG_FLOW_CTRL_RTS_CTS) {
 		return false;
 	}
