@@ -40,9 +40,10 @@
     "mobile/src/model-stream.mjs": "e7a1f6a6563132ff2940a35db70f19d684bba5bab608bb5ccac5184a47569240",
     "mobile/src/radxa-docs.mjs": "ca964357173b831e2b661694ba7c4d844648db7f2d9e4dc2e8da045170dea9da",
     "web/agent_tasks.js": "991474ce5e3703c5a34b7162e623c2aed2eab3c00e3b523fdbf8f19449858594",
-    "web/agent_task_state.js": "afc1606232d865171147ed1f35ad45f42dcb4706af4ef34a26a4d7c06982aaf4",
+    "web/random_uuid.js": "c939c33f24bff414f560c268f29c9358adaab656a8a7a227f6272b7bec819dde",
+    "web/agent_task_state.js": "6aaf5affe496d0a4ca97918ff659a2e4b6f56bc77d1a877e169baacea2bb7eeb",
     "mobile/src/pi-agent.mjs": "4c03630e4445919202505aa975c91be857cd0eede8868aae4f4b21254fa2a57e",
     "mobile/src/agent-runtime.mjs": "485643cb60ba92dae424f123ab2b0a39e711b9786cbbe520556cf21ec83f3676"
   },
-  "sha256": "122495c888c6481ef8e3365bc2f88cf125f7c7f1466781880f6b099425d67df0"
+  "sha256": "6c7ffb0e496d167dcdef3123434d29e51b04eec345fe9167a04c1cf3d781c9f0"
 }

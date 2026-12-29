@@ -280,7 +280,7 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     if (!inputs.provider.value) inputs.provider.value = AGENT_PROVIDERS[0].id;
     if (!inputs.reasoning.value) inputs.reasoning.value = AGENT_REASONING_LEVELS[0];
     headersInput.value = formatAgentHeaders(config?.headers);
-    const pricing = loadPricing(localStorage);
+    const pricing = loadPricing({ getItem: key => localStorage.getItem(key) });
     for (const [name, input] of Object.entries(priceInputs)) input.value = pricing[name] ? String(pricing[name]) : "";
   }
   function resetErrors() {

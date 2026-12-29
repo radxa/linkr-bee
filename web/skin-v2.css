@@ -610,6 +610,11 @@ h1 {
   overflow: hidden;
 }
 
+.controls[data-settings-active="ai"] .settings-tabpanel {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
 #agentSettingsForm {
   display: flex;
   flex-direction: column;
@@ -1120,6 +1125,14 @@ html.settings-drawer-layout .settings-tabs,
   min-width: 0;
   gap: 6px 8px;
   flex-wrap: wrap;
+}
+
+.settings-tabpanel:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  flex: 0 0 auto;
+  gap: inherit;
+  min-width: 0;
 }
 
 .serial-control-group,
@@ -1903,11 +1916,7 @@ button,
     display: none;
   }
 
-  .terminal-card .term-tool {
-    min-width: 34px;
-    height: 34px;
-    padding: 0 8px;
-  }
+  .terminal-card .term-tool { padding-inline: 5px; }
 
   /* 44 px is the smallest target that does not need aiming. */
   .terminal-card .terminal-key,
@@ -1969,10 +1978,17 @@ button,
     min-height: 44px;
   }
 
-  .term-tool {
+  .terminal-card .term-tool {
     min-width: 44px;
     min-height: 44px;
   }
+}
+
+@media (max-width: 440px) {
+  .terminal-head { padding-inline: 6px; gap: 4px; }
+  .terminal-head .term-title [data-i18n="serialOutput"] { display: none; }
+  .terminal-head .term-tools { flex: 1 1 auto; }
+  .terminal-head .terminal-actions { justify-content: space-between; flex: 1 0 auto; }
 }
 
 /* ---------- Drawer geometry ---------- */

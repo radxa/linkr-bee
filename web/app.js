@@ -537,7 +537,7 @@ const TRANSPORT_KEY = "linkr-transport";
 const UART_MODE_KEY = "linkr-uart-mode";
 const REMOTE_SIZE_KEY = "linkr-remote-size";
 const WS_HOST_KEY = "linkr-ws-host";
-const lanTokens = createLanTokenStore(localStorage);
+const lanTokens = createLanTokenStore({ getItem: safeStorageGet, setItem: safeStorageSet });
 /* LAN access handshake. The bridge announces whether a token is required, so
  * the client never has to guess; UART data always arrives as binary frames, so
  * these text frames are unambiguous. See src/ws_bridge.c. */
@@ -7130,6 +7130,44 @@ function closeSidebar({ restoreFocus = true } = {}) {
   });
 }
 
+function initSettingsTabs() {
+  // A page may contain several cards with independent capability flags.
+  // Keep those flags on the cards and switch their shared panel as a unit.
+  const cards = elements.controls.querySelectorAll(":scope > [data-settings-page]");
+  for (const tab of elements.settingsTabs) {
+    const name = tab.dataset.settingsTarget;
+    const panel = document.createElement("div");
+    tab.id = `settings-tab-${name}`;
+    panel.id = `settings-panel-${name}`;
+    panel.className = "settings-tabpanel";
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", tab.id);
+    tab.setAttribute("aria-controls", panel.id);
+    for (const card of cards) {
+      if (card.dataset.settingsPage === name) panel.append(card);
+    }
+    elements.controls.append(panel);
+    tab.addEventListener("click", () => setSettingsPage(name));
+    tab.addEventListener("keydown", event => {
+      if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+      const tabs = [...elements.settingsTabs].filter(item => !item.hidden && !item.disabled);
+      const current = tabs.indexOf(tab);
+      if (current < 0) return;
+      let next;
+      switch (event.key) {
+        case "ArrowLeft": next = (current + tabs.length - 1) % tabs.length; break;
+        case "ArrowRight": next = (current + 1) % tabs.length; break;
+        case "Home": next = 0; break;
+        case "End": next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      tabs[next].focus();
+      if (next !== current) tabs[next].click();
+    });
+  }
+}
+
 function setSettingsPage(page) {
   const wanted = ["connection", "terminal", "network", "board", "about",
     ...(agentSettings ? ["ai"] : [])].includes(page) ? page : "connection";
@@ -7148,6 +7186,8 @@ function setSettingsPage(page) {
     const selected = tab.dataset.settingsTarget === next;
     tab.classList.toggle("active", selected);
     tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    $(tab.getAttribute("aria-controls")).hidden = !selected;
   });
   saveSetting("linkr-settings-page", next);
 }
@@ -7635,9 +7675,6 @@ function bind() {
   elements.panelToggle.addEventListener("click", toggleSidebar);
   elements.drawerClose.addEventListener("click", () => closeSidebar());
   elements.drawerBackdrop.addEventListener("click", () => closeSidebar());
-  elements.settingsTabs.forEach((tab) => {
-    tab.addEventListener("click", () => setSettingsPage(tab.dataset.settingsTarget));
-  });
   elements.wsHostInput.addEventListener("input", () => {
     setWsHostError();
     elements.wsTokenInput.value = lanTokens.selectHost(elements.wsHostInput.value);
@@ -8136,6 +8173,7 @@ function initMcp() {
 }
 
 function init() {
+  initSettingsTabs();
   loadPersisted();
   aboutPage = createAboutPage({ section: $("aboutPage"), getLang: () => lang });
   agentSettings = createAgentSettings({

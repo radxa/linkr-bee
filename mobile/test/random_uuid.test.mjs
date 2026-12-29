@@ -22,5 +22,16 @@ test("randomUuid falls back cleanly when crypto.randomUUID is absent", () => {
     assert.notEqual(id, randomUuid());
   } finally {
     if (descriptor) Object.defineProperty(globalThis.crypto, "randomUUID", descriptor);
+    else delete globalThis.crypto.randomUUID;
+  }
+});
+
+test("randomUuid rejects missing secure randomness", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: undefined });
+  try {
+    assert.throws(randomUuid, /Web Crypto/);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", descriptor);
   }
 });

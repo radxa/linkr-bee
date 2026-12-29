@@ -8,7 +8,7 @@
  *
  * Usage, from the repository root:
  *   sh tools/serve_web.sh 8090            # in another terminal
- *   cd mobile && node ui-review.mjs       # optional URL argument
+ *   cd mobile && node ui-review.mjs       # optional URL and --all for AI and terminal
  *
  * Screenshots land in build-demo/ui-review/ (gitignored).
  */
@@ -53,36 +53,26 @@ try {
       }, appearance);
       const page = await context.newPage();
       await page.goto(`${base}/?demo=board`);
-      await page.waitForFunction(() => document.querySelector('[data-settings-page="board"]:not([hidden])'));
-      await page.waitForTimeout(1800);
+      await page.locator("#boardLedStatus").filter({ hasText: "001830" }).waitFor({ state: "visible" });
       const file = new URL(
         `${appearance.lang}-${appearance.theme}-${viewport.name}.png`,
         outDir,
       );
-      await page.screenshot({ path: fileURLToPath(file), fullPage: false });
+      await page.screenshot({ path: fileURLToPath(file), animations: "disabled" });
       console.log(`captured ${fileURLToPath(file)}`);
       if (captureAll && (viewport.name === "desktop" || viewport.name === "phone")) {
-        const aiTab = page.locator('[data-settings-target="ai"]');
-        if (await aiTab.isVisible()) {
-          await aiTab.click();
-          await page.waitForTimeout(200);
-          const aiFile = new URL(`${appearance.lang}-${appearance.theme}-${viewport.name}-ai.png`, outDir);
-          await page.screenshot({ path: fileURLToPath(aiFile), fullPage: false });
-          console.log(`captured ${fileURLToPath(aiFile)}`);
-        }
-        const drawerClose = page.locator("#drawerClose");
-        if (viewport.name === "phone" && await drawerClose.isVisible()) {
-          await drawerClose.click();
-          await page.waitForTimeout(200);
-        }
-        const logBtn = page.locator("#uiLogToggle");
-        if (await logBtn.isVisible()) {
-          await logBtn.click();
-          await page.waitForTimeout(200);
-          const termFile = new URL(`${appearance.lang}-${appearance.theme}-${viewport.name}-terminal.png`, outDir);
-          await page.screenshot({ path: fileURLToPath(termFile), fullPage: false });
-          console.log(`captured ${fileURLToPath(termFile)}`);
-        }
+        const phone = viewport.name === "phone";
+        await page.locator(phone ? '[data-settings-target="ai"]' : '[data-rail-target="ai"]').click();
+        await page.locator("#agentSettings").waitFor({ state: "visible" });
+        const aiFile = new URL(`${appearance.lang}-${appearance.theme}-${viewport.name}-ai.png`, outDir);
+        await page.screenshot({ path: fileURLToPath(aiFile), animations: "disabled" });
+        console.log(`captured ${fileURLToPath(aiFile)}`);
+        if (phone) await page.locator("#drawerClose").click();
+        await page.locator("#eventLogBtn").click();
+        await page.locator("#eventLogPanel").waitFor({ state: "visible" });
+        const termFile = new URL(`${appearance.lang}-${appearance.theme}-${viewport.name}-terminal.png`, outDir);
+        await page.screenshot({ path: fileURLToPath(termFile), animations: "disabled" });
+        console.log(`captured ${fileURLToPath(termFile)}`);
       }
       await context.close();
     }

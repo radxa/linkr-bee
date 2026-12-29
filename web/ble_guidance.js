@@ -69,12 +69,16 @@ function mountGuidance() {
     helper.setAttribute("readonly", "");
     helper.style.position = "fixed";
     helper.style.opacity = "0";
-    document.body.append(helper);
-    helper.select();
+    // showModal() makes everything outside the dialog inert.
+    const previousFocus = document.activeElement;
+    dialog.append(helper);
     try {
+      helper.focus({ preventScroll: true });
+      helper.select();
       if (!document.execCommand("copy")) throw new Error("copy failed");
     } finally {
       helper.remove();
+      previousFocus?.focus({ preventScroll: true });
     }
   }
 

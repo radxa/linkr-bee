@@ -35,6 +35,8 @@ const state = {
   board: null,
   port: null,
   ports: [],
+  needsPortSelection: false,
+  portRefresh: 0,
   transport: null,
   image: null,
   busy: false,
@@ -73,16 +75,14 @@ function setPortHint(text, isError = false) {
   portHint.classList.toggle("error", isError);
 }
 
-function rebuildPortSelect(preferred) {
-  const selected = preferred || state.port;
+function rebuildPortSelect() {
   portSelect.replaceChildren();
-  if (!state.ports.length) {
+  if (!state.port) {
     const option = document.createElement("option");
     option.value = "";
     option.textContent = "尚未选择串口";
+    option.disabled = true;
     portSelect.append(option);
-    portSelect.value = "";
-    return;
   }
   state.ports.forEach((port, index) => {
     const option = document.createElement("option");
@@ -90,29 +90,37 @@ function rebuildPortSelect(preferred) {
     option.textContent = portLabel(port, index);
     portSelect.append(option);
   });
-  let index = state.ports.indexOf(selected);
-  if (index < 0) index = 0;
-  portSelect.value = String(index);
+  portSelect.value = state.port ? String(state.ports.indexOf(state.port)) : "";
 }
 
-// Granted ports survive a reload. Ask for one only when the list is empty or
-// the user explicitly picks another device.
+// A disconnected board must never hand its reset or flash action to another
+// granted port, including on subsequent USB notifications and refreshes.
+function clearPortSelection() {
+  state.port = null;
+  state.needsPortSelection = true;
+  setPortHint("所选串口已断开，请重新选择开发板串口。", true);
+  updateControls();
+}
+
 async function refreshPorts() {
   if (!navigator.serial) return;
+  const refresh = ++state.portRefresh;
   try {
-    state.ports = await navigator.serial.getPorts();
+    const ports = await navigator.serial.getPorts();
+    if (refresh !== state.portRefresh) return;
+    state.ports = ports;
     if (state.port && !state.ports.includes(state.port)) {
-      state.port = state.ports[0] || null;
+      clearPortSelection();
     }
-    if (!state.busy && !state.port && state.ports.length) state.port = state.ports[0];
-    rebuildPortSelect(state.port);
+    if (!state.busy && !state.needsPortSelection && !state.port && ports.length) state.port = ports[0];
+    rebuildPortSelect();
     if (state.port) {
       const { vid, pid, name } = portInfo(state.port);
       setPortHint(
         `已选择 ${name}${vid ? `（VID ${vid} / PID ${pid}）` : ""}。` +
           `如果打开失败，请关闭 Arduino IDE、minicom、ModemManager 或占用该串口的其他页面。`,
       );
-    } else {
+    } else if (!state.needsPortSelection) {
       setPortHint("点击“选择串口”，在浏览器弹窗里选中开发板的 USB 串口。");
     }
   } catch (error) {
@@ -133,12 +141,19 @@ function serialErrorHint(message) {
   return "";
 }
 
+async function requestPort() {
+  const port = await navigator.serial.requestPort();
+  state.port = port;
+  state.needsPortSelection = false;
+  await refreshPorts();
+  if (state.port !== port) throw new Error("所选串口已断开，请重新选择开发板串口。");
+}
+
 async function pickPort() {
   if (state.busy) return;
   setBusy(true);
   try {
-    state.port = await navigator.serial.requestPort();
-    await refreshPorts();
+    await requestPort();
   } catch (error) {
     if (error?.name !== "NotFoundError") setPortHint(String(error?.message || error), true);
   } finally {
@@ -469,8 +484,7 @@ async function flash({ noReset = false } = {}) {
     // activation window and make the chooser fail with a SecurityError.
     if (!state.port) {
       setStatus("请选择开发板串口…");
-      state.port = await navigator.serial.requestPort();
-      await refreshPorts();
+      await requestPort();
     }
     if (!state.port) {
       throw new Error("尚未选择串口");
@@ -486,6 +500,7 @@ async function flash({ noReset = false } = {}) {
     }
     setStatus("正在准备固件…");
     const image = await ensureImage(board);
+    if (port !== state.port) throw new Error("所选串口已断开，请重新选择开发板串口。");
 
     state.transport = new FlasherTransport(port, false);
 
@@ -700,6 +715,7 @@ async function init() {
     const index = Number.parseInt(portSelect.value, 10);
     state.port = Number.isInteger(index) ? state.ports[index] || null : null;
     if (state.port) {
+      state.needsPortSelection = false;
       const { vid, pid, name } = portInfo(state.port);
       setPortHint(
         `已选择 ${name}${vid ? `（VID ${vid} / PID ${pid}）` : ""}。` +
@@ -713,7 +729,14 @@ async function init() {
   pickPortButton.addEventListener("click", pickPort);
   refreshPortsButton.addEventListener("click", () => refreshPorts());
   navigator.serial?.addEventListener?.("connect", () => refreshPorts());
-  navigator.serial?.addEventListener?.("disconnect", () => refreshPorts());
+  navigator.serial?.addEventListener?.("disconnect", event => {
+    if (state.port && (event.target === state.port || event.port === state.port)) {
+      state.ports = state.ports.filter(port => port !== state.port);
+      clearPortSelection();
+      rebuildPortSelect();
+    }
+    void refreshPorts();
+  });
   // Best effort: release the OS port when the tab is closed or reloaded, so a
   // refresh does not leave the previous page holding the serial handle.
   window.addEventListener("pagehide", () => {

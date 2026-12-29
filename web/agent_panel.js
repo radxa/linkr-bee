@@ -82,6 +82,7 @@ const labels = {
   stopped: ["已停止。已发送的串口输入无法撤回；如需中断被控机上的程序，请在终端发送 Ctrl-C。", "Stopped. Already sent input cannot be recalled; use Ctrl-C in the terminal to interrupt the target program."],
   changed: ["设备连接已改变，助手已停止。新连接将使用独立的日志和对话。", "Connection changed; assistant stopped. A new connection uses separate logs and conversation."],
   error: ["请求失败：", "Request failed: "],
+  noSecureRandom: ["当前浏览器不支持安全随机数，无法启动助手任务。", "This browser cannot generate a secure ID for the assistant task."],
   endpointUnreachable: ["模型端点没有响应浏览器请求。确认地址可达；浏览器直连还要求端点允许当前来源（CORS），云端服务通常需要自建代理。", "The model endpoint did not answer a browser request. Check that it is reachable; a direct browser call also requires the endpoint to allow this origin (CORS), and hosted providers usually need a proxy."],
   working: ["处理中…", "Working…"], noOutput: ["暂无新的串口输出。", "No new serial output."],
   delivered: ["输入已发送，尚未确认命令执行结果。", "Input sent; command completion is not yet confirmed."],
@@ -1051,8 +1052,13 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       openSettings();
       return;
     }
+    let taskId;
+    try { taskId = randomUuid(); } catch {
+      $("agentStatus").textContent = text("noSecureRandom");
+      return;
+    }
     const restored = recovery; recovery = null;
-    currentTask = {id:randomUuid(),deviceKey:deviceIdentity(device.getStatus()),goal:question,summary:"",status:"running",executions:[],checkpoint:restored?.checkpoint};
+    currentTask = {id:taskId,deviceKey:deviceIdentity(device.getStatus()),goal:question,summary:"",status:"running",executions:[],checkpoint:restored?.checkpoint};
     persistTask();
     setBusy(true);
     $("agentQuestion").value = "";
