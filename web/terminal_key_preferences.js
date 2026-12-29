@@ -9,11 +9,26 @@ export function normalizeFavoriteKeys(value, allowed) {
   return [...new Set(["keyboard", ...value])].filter(key => allowed.includes(key));
 }
 
+// On phones a favorite must keep its own slot even when the full navigation
+// grid scrolls out of view. Register both with the same input and state handlers.
+export function initTerminalKeyButtons(bar) {
+  const navigation = bar.querySelector(".terminal-navigation");
+  for (const button of navigation.querySelectorAll("[data-terminal-key]")) {
+    const shortcut = button.cloneNode(true);
+    shortcut.dataset.navigationShortcut = button.dataset.terminalKey;
+    delete shortcut.dataset.terminalKey;
+    navigation.before(shortcut);
+  }
+  return bar.querySelectorAll("[data-terminal-key], [data-navigation-shortcut]");
+}
+
 export function createTerminalKeyPreferences({ bar, getLang, storage, onCustomize }) {
   const toggle = document.getElementById("terminalKeysToggle");
   const customize = document.getElementById("terminalKeysCustomize");
-  const buttons = [...bar.querySelectorAll(".terminal-key-scroll button")];
-  const keyOf = button => button.dataset.terminalKey ||
+  const strip = bar.querySelector(".terminal-key-scroll");
+  const allButtons = [...strip.querySelectorAll("button")];
+  const buttons = allButtons.filter(button => !button.dataset.navigationShortcut);
+  const keyOf = button => button.dataset.terminalKey || button.dataset.navigationShortcut ||
     (button.dataset.modifier ? `modifier:${button.dataset.modifier}` :
       button.id === "pasteTerminalButton" ? "paste" : "keyboard");
   const keys = buttons.map(keyOf);
@@ -41,7 +56,7 @@ export function createTerminalKeyPreferences({ bar, getLang, storage, onCustomiz
     choices.append(label);
   }
   function apply() {
-    for (const button of buttons) {
+    for (const button of allButtons) {
       const index = favorites.indexOf(keyOf(button));
       button.toggleAttribute("data-favorite-key", index !== -1);
       button.style.setProperty("--favorite-key-order", index === -1 ? "100" : String(index));
@@ -81,6 +96,7 @@ export function createTerminalKeyPreferences({ bar, getLang, storage, onCustomiz
   }
   toggle.addEventListener("click", () => {
     const expanded = bar.classList.toggle("keys-expanded");
+    if (expanded) strip.scrollLeft = 0;
     toggle.setAttribute("aria-expanded", String(expanded));
     customize.hidden = !expanded;
     refreshLang();
