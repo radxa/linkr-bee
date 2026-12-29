@@ -200,16 +200,20 @@ for (const args of [{ query: "" }, { query: "x".repeat(161) }, { query: "uart", 
   });
 }
 
-test("generic trailing nouns do not hijack board inference, 2-char models match explicit board, and stop words do not score substrings", async () => {
+test("generic words and model substrings do not hijack short board inference", async () => {
   const catalog = { products: [
     ...products.products,
     { name: "Radxa CM3 IO Board", id: "cm3-io-board", public_urls: { zh: `${site}/compute/cm3-io` } },
     { name: "Radxa ROCK 5B", id: "rock-5b", public_urls: { zh: `${site}/rock5/rock5b` } },
+    { name: "Radxa ROCK 5B+", id: "rock-5b-plus", public_urls: { zh: `${site}/rock5/rock5b-plus` } },
   ] };
   const extraRoutes = [
     ...routes,
     "/compute/cm3-io/uart",
     "/rock5/rock5b/uart",
+    "/rock5/rock5b/hardware/gpio",
+    "/rock5/rock5b-plus/uart",
+    "/dragon/q8b/gpio",
     "/dragon/q8b/overview",
   ];
   const { search } = fixture({
@@ -223,9 +227,30 @@ test("generic trailing nouns do not hijack board inference, 2-char models match 
   const shortExplicit = await search({ board: "5B", query: "uart" });
   assert.deepEqual(shortExplicit.matchedBoards, ["Radxa ROCK 5B"]);
   assert.deepEqual(shortExplicit.results.map(r => r.url), [`${site}/rock5/rock5b/uart`]);
+  const inferred = await search({ query: "5B 串口" });
+  assert.deepEqual(inferred.results, shortExplicit.results);
+  assert.deepEqual((await search({ query: "5b的GPIO" })).matchedBoards, ["Radxa ROCK 5B"]);
+  assert.deepEqual((await search({ query: "5B GPIO" })).results.map(r => r.url), [`${site}/rock5/rock5b/hardware/gpio`]);
+  assert.deepEqual((await search({ query: "5B+ 串口" })).matchedBoards, ["Radxa ROCK 5B+"]);
+  for (const query of ["15B UART", "5 B UART", "5BA UART"]) {
+    assert.deepEqual((await search({ query })).matchedBoards, []);
+  }
 
   const stopWord = await search({ board: "Q8B", query: "uart on q8b" });
   assert.ok(stopWord.results.every(r => !r.url.endsWith("/overview")), "'on' must not match /dragon/");
+});
+
+test("English aliases only select topics at word boundaries", async () => {
+  const extra = ["/dragon/q8b/accessories", "/dragon/q8b/spi"];
+  const { search } = fixture({ override: url => url.includes("sitemap.xml")
+    ? new Response(sitemap([...routes, ...extra].map(route => site + route))) : null });
+  const root = await search({ query: "What is the Dragon Q8B?" });
+  assert.equal(root.results[0].url, `${site}/dragon/q8b`);
+  assert.deepEqual((await search({ query: "Q8B HAT" })).results.map(r => r.url), [`${site}/dragon/q8b/accessories`]);
+  assert.equal((await search({ query: "Q8B SPI" })).results[0].url, `${site}/dragon/q8b/spi`);
+  for (const term of ["spin", "chat", "needle"]) {
+    assert.equal((await search({ query: term, board: "Q8B" })).totalMatches, 0);
+  }
 });
 
 test("expanded Chinese topic aliases, unmapped topic warning, GitHub rate-limit message, and pinned revision", async () => {

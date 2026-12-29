@@ -19,7 +19,8 @@ const STOP_WORDS = new Set([
   "using", "about", "from", "at", "by", "what", "where", "check", "get",
   "show", "guide", "manual", "page", "help",
 ]);
-function productAliases(product, { allowShortModel = false } = {}) {
+const shortModel = /^(?:\d[a-z]|[a-z]\d)$/;
+function productAliases(product) {
   const parts = product.name.trim().split(/\s+/).filter(Boolean);
   const last = parts.at(-1) || "";
   const lastKey = boardKey(last);
@@ -29,14 +30,16 @@ function productAliases(product, { allowShortModel = false } = {}) {
     if (pairKey.length >= 3 && !GENERIC_BOARD_WORDS.has(pairKey)) out.push(pairKey);
   }
   if (lastKey && !GENERIC_BOARD_WORDS.has(lastKey)) {
-    if (lastKey.length >= 3 || (allowShortModel && /^[a-z0-9]{2}$/i.test(lastKey) && /\d/.test(lastKey))) {
+    if (lastKey.length >= 3 || shortModel.test(lastKey)) {
       out.push(lastKey);
     }
   }
   return [...new Set(out.filter(Boolean))];
 }
 function mentionsBoard(query, alias) {
-  const pattern = [...alias].map(char => char === "+" ? "\\+" : char).join("[\\s_-]*");
+  // Keep a short model like 5B contiguous and distinct from 5B+, 15B and 5 B.
+  const pattern = shortModel.test(alias) ? alias
+    : [...alias].map(char => char === "+" ? "\\+" : char).join("[\\s_-]*");
   return new RegExp(`(^|[^a-z0-9+])${pattern}(?![a-z0-9+])`, "i").test(query);
 }
 const topicAliases = [
@@ -47,20 +50,20 @@ const topicAliases = [
   [/供电|电源|电压|\b(?:power|voltage)\b/i, ["power", "hardware", "gpio"]],
   [/风扇|散热|温度|\b(?:fan|thermal|temperature)\b/i, ["fan", "thermal", "hardware"]],
   [/存储|硬盘|\bstorage\b/i, ["storage", "nvme", "ufs", "emmc"]],
-  [/引脚|针脚|排针|gpio/i, ["gpio", "pinout", "hardware"]],
+  [/引脚|针脚|排针|\bgpio\b/i, ["gpio", "pinout", "hardware"]],
   [/下载|\bdownload\b/i, ["download", "install-system"]],
   [/摄像头|相机|\b(?:camera|csi)\b/i, ["camera", "csi", "accessories"]],
-  [/显示|屏幕|hdmi|mipi|dsi/i, ["display", "hdmi", "mipi", "dsi"]],
+  [/显示|屏幕|\b(?:hdmi|mipi|dsi)\b/i, ["display", "hdmi", "mipi", "dsi"]],
   [/音频|声卡|\baudio\b/i, ["audio", "sound"]],
   [/蓝牙|\b(?:bluetooth|ble)\b/i, ["bluetooth", "bt"]],
-  [/usb|pcie|m\.2|nvme/i, ["usb", "pcie", "nvme", "storage"]],
-  [/系统配置|rsetup/i, ["system-config", "rsetup"]],
-  [/内核|驱动|编译|设备树|overlay|\b(?:kernel|driver|build)\b/i, ["low-level-dev", "kernel", "overlay", "build"]],
+  [/\b(?:usb|pcie|m\.2|nvme)\b/i, ["usb", "pcie", "nvme", "storage"]],
+  [/系统配置|\brsetup\b/i, ["system-config", "rsetup"]],
+  [/内核|驱动|编译|设备树|\b(?:overlay|kernel|driver|build)\b/i, ["low-level-dev", "kernel", "overlay", "build"]],
   [/常见问题|故障|报错|\b(?:faq|troubleshoot)\b/i, ["faq", "troubleshoot"]],
   [/入门|快速开始|新手|\bgetting-started\b/i, ["getting-started"]],
-  [/救砖|线刷|卡刷|edl|maskrom|spi/i, ["edl", "maskrom", "spi", "flash"]],
-  [/外设|扩展板|hat/i, ["accessories", "hat"]],
-  [/登录|密码|远程|ssh/i, ["login", "ssh", "getting-started"]],
+  [/救砖|线刷|卡刷|\b(?:edl|maskrom|spi)\b/i, ["edl", "maskrom", "spi", "flash"]],
+  [/外设|扩展板|\bhat\b/i, ["accessories", "hat"]],
+  [/登录|密码|远程|\bssh\b/i, ["login", "ssh", "getting-started"]],
 ];
 
 function siteUrl(value) {
@@ -239,9 +242,8 @@ export function createRadxaDocsSearch({ fetchImpl = globalThis.fetch, now = Date
     if (index.incomplete) warnings.push("GitHub returned a truncated tree: missing results do not establish absent documentation.");
 
     const wanted = boardKey(board);
-    const aliasesFor = (p) => productAliases(p, { allowShortModel: Boolean(wanted) });
-    const matched = products.filter(p => wanted ? aliasesFor(p).includes(wanted)
-      : aliasesFor(p).some(alias => mentionsBoard(query, alias)));
+    const matched = products.filter(p => wanted ? productAliases(p).includes(wanted)
+      : productAliases(p).some(alias => mentionsBoard(query, alias)));
     const roots = [...new Set(matched.map(p => siteUrl(p.public_urls[language])).filter(Boolean))];
     const productsByUrl = new Map();
     // Shared product pages should use the requested model's catalog label.
@@ -251,7 +253,7 @@ export function createRadxaDocsSearch({ fetchImpl = globalThis.fetch, now = Date
     }
     const boardWords = new Set(matched.flatMap(p => (p.name + " " + (p.id || "")).toLowerCase().split(/[^a-z0-9+]+/)));
     const words = (query.toLowerCase().match(/[a-z0-9+][a-z0-9+-]*/g) || [])
-      .filter(word => !boardWords.has(word) && !matched.some(p => aliasesFor(p).includes(boardKey(word))) &&
+      .filter(word => !boardWords.has(word) && !matched.some(p => productAliases(p).includes(boardKey(word))) &&
         !STOP_WORDS.has(word));
     const groups = [...new Set(words)].map(word => [word]);
     for (const [pattern, terms] of topicAliases) if (pattern.test(query)) groups.push(terms);

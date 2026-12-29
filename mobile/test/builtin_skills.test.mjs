@@ -44,6 +44,7 @@ test("the Pi loop loads a skill, discovers documentation and reads evidence with
       } else if (round === 2) {
         const loaded = JSON.parse(context.messages.at(-1).content[0].text);
         assert.equal(loaded.grantsPermission, false);
+        assert.equal(loaded.unloadedRecommendedGroups, undefined, "full profile already provides web tools");
         assert.match(loaded.content, /imports_resolve_to/);
         content = [call("search_radxa_docs", { board: "Q8B", query: "串口" })];
       } else if (round === 3) {

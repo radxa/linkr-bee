@@ -35,15 +35,15 @@
     "web/target_files.js": "d70c05b199b54d1b7150d29e092847d27777936ffc0718f72160436934e13573",
     "web/target_verify.js": "61165ff3394f692613e25c5e69d8521233f1c753dc0f345560fea1acc96cf82a",
     "web/serial_watch.js": "3a087b4efc08bd0fdc135fe39e9091a18f7c7470651f38c67908aa366c503418",
-    "mobile/src/web-reader.mjs": "b60acc40d97f4ed0eaf78f493fbe4ab9b3e56acbbe03e5557b37c7c6554582c3",
+    "mobile/src/web-reader.mjs": "d925f824d3898a3b9ba08b4a01433cda9dd4a4916c9562687301c628e8ae1e9a",
     "mobile/src/agent-context.mjs": "ccaf763713cd91393d602b719cf30db11cecc8b730cbe0293cab15f99f72a2e0",
     "mobile/src/model-stream.mjs": "232d42ec0cafdae7af9a7b5a7fd04d10d2dcf8eb56041d90eec0b7407a521128",
-    "mobile/src/radxa-docs.mjs": "66154326e82b87c45eea897f43453c74af6a4c82902c03d7d98ea909056931c7",
+    "mobile/src/radxa-docs.mjs": "b2a9fc309d76508d8fc7d835890e4e01bcf44e528e4366c1f4476a291ea2399f",
     "web/random_uuid.js": "c939c33f24bff414f560c268f29c9358adaab656a8a7a227f6272b7bec819dde",
     "web/agent_tasks.js": "991474ce5e3703c5a34b7162e623c2aed2eab3c00e3b523fdbf8f19449858594",
     "web/agent_task_state.js": "1e20f945cb922adee730926702670d751b8f3cc01772a862cd51992bd1c2a296",
-    "mobile/src/pi-agent.mjs": "804dbbf566f6e1b38d3e10968c930d6d32121cd65322ce699eb31401bef1060a",
+    "mobile/src/pi-agent.mjs": "da74b4861257a227d5fc2d05f63526788ed7c7fa6d1d7715fc6b4b2864579e81",
     "mobile/src/agent-runtime.mjs": "ab508721b5ca41d8d793cbba1f247a89741fae6af802fd92df6ff519c0086b84"
   },
-  "sha256": "0a8703755dcff1a441f19bbcd597d58982fc122bb16458d1cf28a580526e9eea"
+  "sha256": "69737b0d46ff9c664f867aeb6179cb52110ccb5124ed3bd77f18835811461fc1"
 }

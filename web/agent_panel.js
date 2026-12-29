@@ -151,7 +151,6 @@ const labels = {
   "skill-download-verification": ["下载与校验", "Download and verification"],
   skillLoaded: ["已加载处理流程，后续操作遵循当前执行档位。", "Workflow loaded. Actions still follow the current execution mode."],
   boardPromptActive: ["已启用板载提示词", "Board prompt active"],
-  activeSkillsLabel: ["技能", "Skills"],
   "docs-published": ["Radxa 文档站", "Published Radxa documentation"],
   "docs-repository": ["Radxa 官方文档源码", "Official Radxa documentation source"],
   docsNavigation: ["已查找文档入口，需读取正文确认适用条件。", "Found documentation links; read the pages to check applicable conditions."],
@@ -244,11 +243,18 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
   const messages = $("agentMessages");
   const activeContext = $("agentActiveContext");
   const activeSkills = new Set();
-  let boardPromptActive = false;
+  // null means unread (or temporarily unavailable). An empty reply is valid.
+  let boardPrompt = null;
+  let boardPromptRevision = 0;
+  function invalidateBoardPrompt() {
+    boardPromptRevision++;
+    boardPrompt = null;
+    renderActiveContext();
+  }
   function renderActiveContext() {
     if (!activeContext) return;
     const badges = [];
-    if (boardPromptActive) badges.push(text("boardPromptActive"));
+    if (boardPrompt) badges.push(text("boardPromptActive"));
     for (const skill of activeSkills) {
       const key = `skill-${skill}`;
       badges.push(Object.prototype.hasOwnProperty.call(labels, key) ? text(key) : skill);
@@ -572,6 +578,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
 
 
   function refreshLang() {
+    renderActiveContext();
     for (const el of dialog.querySelectorAll("[data-ai]")) el.textContent = text(el.dataset.ai);
     button.title = text(opened ? "exitMode" : "enterMode");
     button.setAttribute("aria-label", button.title);
@@ -689,7 +696,12 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     $("agentSteer").disabled = $("agentFollowUp").disabled = true;
     bindingController?.abort();
     device.cancel();
-    if (!preserveConversation) { runner = null; fingerprint = ""; }
+    if (!preserveConversation) {
+      runner = null;
+      fingerprint = "";
+      activeSkills.clear();
+      invalidateBoardPrompt();
+    }
     activeInputRow = null;
     toolRows.clear();
     if (reason && busy) addMessage("assistant", text(reason));
@@ -1100,17 +1112,24 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     resizeQuestion();
     const runVersion = version;
     try {
+      activeSkills.clear();
+      renderActiveContext();
+      if (boardPrompt === null && readBoardPrompt) {
+        const revision = boardPromptRevision;
+        try {
+          const value = await readBoardPrompt();
+          if (version !== runVersion) return;
+          if (revision === boardPromptRevision) boardPrompt = String(value ?? "").trim();
+        } catch {
+          // Keep the assistant usable and retry a transient read next turn.
+          if (version !== runVersion) return;
+        }
+        renderActiveContext();
+      }
       // Only explicitly saved configuration is used for model requests.
       const nextFingerprint = JSON.stringify(config);
       if (!runner || fingerprint !== nextFingerprint) {
-        /* A new conversation starts here: read the board-stored instructions
-         * once and keep them for the whole conversation. */
-        const customInstructions = readBoardPrompt
-          ? await readBoardPrompt().catch(() => "")
-          : "";
-        boardPromptActive = Boolean(String(customInstructions || "").trim());
-        renderActiveContext();
-        runner = await createSerialAgent({ config, device, customInstructions, foreground: true,
+        runner = await createSerialAgent({ config, device, foreground: true,
           /* Accessory changes go through the same tool row: the card asks for
            * one explicit approval and the executed command is then shown as
            * evidence by the generic tool-result path. */
@@ -1177,7 +1196,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       addMessage("user", question);
       displayTranscript.push({ role: "user", text: question });
       scheduleSessionSave();
-      const outcome = await runner.prompt(question, {recovery:restored});
+      const outcome = await runner.prompt(question, { recovery: restored, customInstructions: boardPrompt ?? "" });
       if (currentTask?.status === "running") currentTask.status = outcome.limitReached || outcome.unresolvedExecutions || currentTask.plan?.some(s=>s.status!=='completed') ? "interrupted" : "answered";
     } catch (error) {
       if (currentTask?.status === "running") currentTask.status = "failed";
@@ -1505,15 +1524,8 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
         return {...bindingState,status:"verified",targetPath};
       } finally { bindingController = null; bindingAutomatic = false; clearTimeout(timer); setBusy(false); refreshHistory(); }
     },
+    boardPromptChanged: invalidateBoardPrompt,
     /* A changed configuration means a different model and a fresh context. */
-    boardPromptChanged() {
-      if (!busy && !isResidentBusy()) {
-        runner = null;
-        fingerprint = "";
-      }
-      boardPromptActive = false;
-      renderActiveContext();
-    },
     settingsChanged() {
       stop(undefined, { preserveConversation: false });
       clearCurrentSession();

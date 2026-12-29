@@ -93,5 +93,9 @@ test("case-insensitive Content-Type, MDX imports_resolve_to links, 404 wording, 
   };
   await readWebPage({ url: "https://docs.example.org/paged", fetchImpl: cachedFetch, offset: 0, limit: 5000 });
   await readWebPage({ url: "https://docs.example.org/paged", fetchImpl: cachedFetch, offset: 5000, limit: 5000 });
+  const controller = new AbortController();
+  controller.abort(new Error("Stopped while paging"));
+  await assert.rejects(readWebPage({ url: "https://docs.example.org/paged", fetchImpl: cachedFetch,
+    offset: 10000, signal: controller.signal }), /Stopped while paging/);
   assert.equal(fetches, 1, "second page should reuse cached response");
 });

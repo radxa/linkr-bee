@@ -111,6 +111,7 @@ export async function readWebPage({ url, offset = 0, limit = 16000, find, signal
       (find !== undefined && (typeof find !== 'string' || !find.trim() || find.length > 200))) {
     throw new Error('Invalid page offset, limit or search text.');
   }
+  signal?.throwIfAborted();
   const cache = getPageCache(fetchImpl);
   const cached = cache?.get(url);
   let loaded;
@@ -119,7 +120,6 @@ export async function readWebPage({ url, offset = 0, limit = 16000, find, signal
   } else {
     const controller = new AbortController();
     const abort = () => controller.abort(signal.reason);
-    signal?.throwIfAborted();
     signal?.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(() => controller.abort(new Error("Web read timed out after 15 seconds.")), 15000);
     timer.unref?.();

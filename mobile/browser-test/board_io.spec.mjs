@@ -478,22 +478,20 @@ test("the board prompt is saved, read back for the assistant, and cleared", asyn
   await expect(page.locator("#boardPromptStatus")).toContainText(/Empty|空/);
 });
 
-test("a saved board prompt is sent to the model by the interactive agent panel", async ({ page }) => {
+async function openPromptAgent(page, { loadSkill = false } = {}) {
   const captured = [];
-  await page.route("https://board-prompt-test.invalid/v1/chat/completions", async (route) => {
-    captured.push(route.request().postDataJSON());
-    const chunk = {
-      id: "chatcmpl-1",
-      object: "chat.completion.chunk",
-      created: 1,
-      model: "demo-model",
-      choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
-    };
-    await route.fulfill({
-      status: 200,
-      contentType: "text/event-stream",
-      body: `data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
-    });
+  await page.route("https://board-prompt-test.invalid/v1/chat/completions", async route => {
+    const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    captured.push(route.request().postDataJSON().messages);
+    const skill = loadSkill && captured.length === 1;
+    const delta = skill ? { role: "assistant", tool_calls: [{ index: 0, id: "skill_1", type: "function",
+      function: { name: "load_skill", arguments: JSON.stringify({ name: "boot-diagnosis" }) } }] }
+      : { role: "assistant", content: "Reply-" + captured.length };
+    const chunk = (delta, finish_reason) => JSON.stringify({ id: "chatcmpl-1", object: "chat.completion.chunk",
+      created: 1, model: "demo-model", choices: [{ index: 0, delta, finish_reason }] });
+    await route.fulfill({ status: 200, headers, contentType: "text/event-stream",
+      body: `data: ${chunk(delta, null)}\n\ndata: ${chunk({}, skill ? "tool_calls" : "stop")}\n\ndata: [DONE]\n\n` });
   });
   await openApp(page);
   await mockBoard(page);
@@ -506,10 +504,71 @@ test("a saved board prompt is sent to the model by the interactive agent panel",
   await page.locator("#agentSettingsSave").tap();
   await page.locator("#drawerClose").tap();
   await page.locator("#agentButton").tap();
-  await page.locator("#agentQuestion").fill("Hello");
-  await page.locator("#agentAsk").tap();
-  await expect.poll(() => captured.length, { timeout: 10000 }).toBe(1);
-  expect(JSON.stringify(captured[0].messages)).toContain("Board marker prompt");
+  return async (question, reply) => {
+    await page.locator("#agentQuestion").fill(question);
+    await page.locator("#agentAsk").tap();
+    await expect(page.locator("#agentMessages")).toContainText("Reply-" + reply);
+    await expect(page.locator("#agentNew")).toBeEnabled();
+    expect(captured).toHaveLength(reply);
+    return JSON.stringify(captured.at(-1));
+  };
+}
+
+test("a saved board prompt changes without losing the interactive conversation", async ({ page }) => {
+  const ask = await openPromptAgent(page);
+  expect(await ask("First question", 1)).toContain("Board marker prompt");
+  await page.locator("#agentSettingsButton").tap();
+  await page.locator("#boardPromptText").fill("New instructions");
+  await page.locator("#boardPromptSave").tap();
+  await expect.poll(() => page.evaluate(() => window.boardPrompt)).toBe("New instructions");
+  await page.locator("#drawerClose").tap();
+  const followUp = await ask("Please continue", 2);
+  expect(followUp).toContain("First question");
+  expect(followUp).toContain("Reply-1");
+  expect(followUp).toContain("New instructions");
+  expect(followUp).not.toContain("Board marker prompt");
+  await page.locator("#agentSettingsButton").tap();
+  await page.locator("#boardPromptClear").tap();
+  await expect.poll(() => page.evaluate(() => window.boardPrompt)).toBe("");
+  await page.locator("#drawerClose").tap();
+  await page.evaluate(() => { window.boardScript["@p get"] = "ERR prompt=empty"; });
+  const cleared = await ask("After clearing", 3);
+  expect(cleared).toContain("Reply-2");
+  expect(cleared).not.toContain("New instructions");
+  await expect(page.locator("#agentActiveContext")).toBeHidden();
+  await ask("Still empty", 4);
+  expect(await page.evaluate(() => window.boardCommands.filter(c => c === "@p get").length)).toBe(3);
+});
+
+test("the foreground agent retries a transient board prompt read without losing history", async ({ page }) => {
+  const ask = await openPromptAgent(page);
+  await page.evaluate(() => {
+    window.boardScript["@p get"] = () => { throw new Error("BLE dropped"); };
+  });
+  expect(await ask("Before recovery", 1)).not.toContain("Board marker prompt");
+  await expect(page.locator("#agentActiveContext")).toBeHidden();
+  await page.evaluate(() => { delete window.boardScript["@p get"]; });
+  const recovered = await ask("Try again", 2);
+  expect(recovered).toContain("Board marker prompt");
+  expect(recovered).toContain("Before recovery");
+  await ask("Reuse the prompt", 3);
+  expect(await page.evaluate(() => window.boardCommands.filter(c => c === "@p get").length)).toBe(2);
+});
+
+test("skill chips belong to one task and a new conversation clears the board prompt badge", async ({ page }) => {
+  const ask = await openPromptAgent(page, { loadSkill: true });
+  const chips = page.locator("#agentActiveContext .agent-context-chip");
+  await ask("Diagnose boot", 2);
+  await expect(chips).toHaveCount(2);
+  await ask("Unrelated question", 3);
+  await expect(chips).toHaveCount(1);
+  await expect(chips).toHaveText(/Board prompt active|已启用板载提示词/);
+  await page.locator("#agentNew").tap();
+  await expect(chips).toHaveCount(0);
+  const fresh = await ask("New session", 4);
+  expect(fresh).not.toContain("Diagnose boot");
+  expect(fresh).toContain("Board marker prompt");
+  await expect(chips).toHaveCount(1);
 });
 
 test("cards collapse, remember the state, and expand from the keyboard", async ({ page }) => {

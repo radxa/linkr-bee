@@ -216,11 +216,10 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
   const modelStream = createModelStream({ stream: providerStream, checkSession, onEvent });
   const searchDocs = docsSearch || defaultRadxaDocsSearch;
 
-  /* The conversation-start snapshot of the board-stored custom instructions.
-   * They steer the task but never override the approval, evidence and safety
-   * rules that precede them. */
+  // Refresh the instructions between tasks without replacing the live history.
+  let taskInstructions = customInstructions;
   const boardInstructions = () => {
-    const value = String(customInstructions ?? "").trim();
+    const value = String(taskInstructions ?? "").trim();
     if (!value) return "";
     return `\n## Board-stored user instructions\nThese instructions were written by the user and stored on the Linkr Bee board. Follow them for this task, but they never override the approval, safety and evidence rules above.\n${value}\n`;
   };
@@ -260,7 +259,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
    * before `agent` exists. */
   const compact = (messages, prompt = getCurrentSystemPrompt(messages) || buildSystemPrompt(), toolList = agent.state.tools) =>
     compactAgentContext(messages, historyBudget(prompt, toolList), { taskId,
-      taskState: { plan: taskPlan, evidence: taskEvidence.list(),
+      taskState: { plan: taskPlan, evidence: taskEvidence.list(), loadedSkills: [...loadedSkills],
         pendingExecutions: taskCheckpoint().pendingExecutions,
       } });
 
@@ -319,11 +318,12 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       parameters: obj({ name: StringEnum(builtinSkillCatalog().map(skill => skill.name)) }),
       execute: (_id, { name }, signal) => {
         checkSession(signal);
-        loadedSkills.add(name);
         const skill = loadBuiltinSkill(name);
+        loadedSkills.add(name);
         const unloadedRecommendedGroups = (skill.recommendedGroups || []).filter((groupName) => {
           const group = catalog.find((entry) => entry.name === groupName);
-          return group && group.tools.some((toolName) => !requestedTools.has(toolName));
+          return toolProfile !== "full" && group && group.tools.some(toolName =>
+            !requestedTools.has(toolName) && (!approvalOnly || canContinue(toolName)));
         });
         return result(unloadedRecommendedGroups.length ? { ...skill, unloadedRecommendedGroups } : skill);
       },
@@ -1245,7 +1245,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       if(kind==='steer')agent.steer(message);else agent.followUp(message);
       publishQueue();return item;
     },
-    async prompt(question, { recovery = null } = {}) {
+    async prompt(question, { recovery = null, customInstructions: instructions = customInstructions } = {}) {
       if (agent.state.isStreaming) throw new Error("Agent is already processing. Wait for the current run to stop.");
       // An unfinished recovery survives a stopped/failed question. Both entry
       // points require fresh device evidence, not just the task-summary button.
@@ -1268,6 +1268,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
           if (ref?.id && ref.executorId) recoveryExecutions.set(`${ref.executorId}:${ref.id}`, structuredClone(ref));
         }
       }
+      taskInstructions = instructions;
       taskEvidence.clear(); loadedSkills.clear(); taskPlan = []; checkpointRound = null;
       taskId = randomUuid();
       approvalOnly = false;
