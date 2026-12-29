@@ -383,6 +383,22 @@ test('process verification hides the literal pattern from sh -c argv and exclude
   }
 });
 
+test('a new check never inherits completion, measurements or errors from a previous check', () => {
+  const oldFile = 'LINKR_VERIFY:path=/old\nLINKR_VERIFY:file\nLINKR_VERIFY:bytes=42\nLINKR_VERIFY:done\n';
+  const oldProcess = 'LINKR_VERIFY:subject=process:alpha\nLINKR_VERIFY:process-begin\n531\nLINKR_VERIFY:process-end\nLINKR_VERIFY:done\n';
+  const file = parseVerifyResult(oldFile + 'LINKR_VERIFY:path=/new\n', { path: '/new', bytes: 42 });
+  const process = parseServiceResult(oldProcess + 'LINKR_VERIFY:subject=process:beta\n', { process: 'beta' });
+  for (const result of [file, process]) {
+    assert.equal(result.complete, false);
+    assert.equal(result.status, 'indeterminate');
+  }
+  assert.equal(parseVerifyResult(oldFile + oldProcess, { path: '/old', bytes: 42 }).status, 'indeterminate');
+  assert.equal(parseServiceResult(oldProcess + oldFile, { process: 'alpha' }).status, 'indeterminate');
+  const unsupported = 'LINKR_VERIFY:subject=process:alpha\nLINKR_VERIFY:unsupported=no-pgrep\nLINKR_VERIFY:done\n';
+  assert.equal(parseServiceResult(unsupported + oldProcess, { process: 'alpha' }).status, 'match');
+  assert.equal(parseVerifyResult(oldFile + 'LINKR_VERIFY:bytes=10', { path: '/old', bytes: 42 }).status, 'match');
+});
+
 test('parseServiceResult picks the latest verification block over stale earlier output', () => {
   const combined = [
     'LINKR_VERIFY:subject=process:nginx',

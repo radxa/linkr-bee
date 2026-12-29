@@ -163,7 +163,11 @@ for (const isResident of [false, true]) {
     t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
     let round = 0, automatic = 0, approved = 0;
     const execution = () => ({ id: "serial-" + (automatic + approved), delivery: "sent", observationClosed: true });
-    const device = { mode: "auto", getStatus: () => status, inspectExecution: execution,
+    const device = { mode: "auto", getStatus: () => status, inspectExecution() {
+        // Advance the action window between model requests, not during a stream.
+        if (round === 100) t.mock.timers.tick(16 * 60000);
+        return execution();
+      },
       execute() { automatic++; return execution(); },
       executeWithApproval() { approved++; return execution(); },
     };
@@ -171,7 +175,6 @@ for (const isResident of [false, true]) {
       stream: fakeStream((context, options) => {
         assert.equal(options.timeoutMs, undefined);
         round++;
-        if (round === 100) t.mock.timers.tick(16 * 60000);
         if (round > 194) return [{type: "text", text: "Completed."}];
         if (round % 2 === 0) return [call("inspect_serial_execution", { id: execution().id })];
         assert.ok(getCurrentTools(context.messages).some(tool => tool.name === "send_serial_input"));
@@ -797,6 +800,37 @@ test("a human run still stops when the app's execution mode changes mid-run", as
   assert.equal(turns, 1);
 });
 
+for (const tool of ["read_serial_log", "wait_for_serial_output"]) {
+  test(`${tool} continues from the last delivered raw position when JSON expands`, async () => {
+    const journal = new SerialJournal();
+    journal.append(new TextEncoder().encode("\x1b[31m" + 'a"\n'.repeat(5329) + "\x1b[0mTAIL"));
+    const pages = [];
+    let turn = 0;
+    const agent = makeAgent({ config, getStatus: () => status, readLog: opts => journal.read(opts),
+      stream: fakeStream(context => {
+        if (++turn === 1) return [call(tool, tool === "read_serial_log"
+          ? { after: 0, limit: 16000 } : { after: 0, timeoutMs: 100 })];
+        pages.push(context.messages.at(-1).content[0].text);
+        return JSON.parse(pages.at(-1)).hasMore ? [call("read_serial_log", { limit: 16000 })] : [{ type: "text", text: "Done" }];
+      }) });
+    await agent.prompt("Read the output");
+    assert.ok(pages.length >= 2);
+    assert.ok(pages.every(raw => raw.length <= 16000));
+    const results = pages.map(raw => JSON.parse(raw));
+    assert.equal(results[0].taskEvidence.tool, tool);
+    let cursor = 0;
+    for (const page of results) {
+      assert.equal(page.start, cursor);
+      assert.ok(page.cursor > cursor);
+      assert.ok(!page.contextExcerpt);
+      assert.equal(page.hasMore, page.cursor < page.latestCursor);
+      cursor = page.cursor;
+    }
+    assert.equal(results.at(-1).hasMore, false);
+    assert.equal(results.map(page => page.text).join(""), journal.read({ after: 0, limit: 16000 }).text);
+  });
+}
+
 test("afterToolCall keeps oversized read_web_page results as valid JSON with taskEvidence and accurate nextOffset", async () => {
   let toolPayload = null;
   let turn = 0;
@@ -853,14 +887,17 @@ test("actionsExhausted appends APPROVAL_REQUIRED delta without doubling promptCh
     device: {
       mode: "auto",
       getStatus: () => status,
-      readLog: () => ({ text: "", cursor: 0, latestCursor: 0 }),
+      readLog: () => {
+        t.mock.timers.tick(16 * 60000);
+        return { text: "", cursor: 0, latestCursor: 0 };
+      },
       execute: async () => ({ id: "ex-1", delivery: "sent", observationClosed: true }),
       executeWithApproval: async () => ({ id: "ex-2", delivery: "sent", observationClosed: true }),
       inspectExecution: () => ({ id: "ex-1", delivery: "sent", observationClosed: true }),
     },
     stream: fakeStream(() => {
       round++;
-      if (round === 1) { t.mock.timers.tick(16 * 60000); return [call("read_serial_log", {})]; }
+      if (round === 1) return [call("read_serial_log", {})];
       return [{ type: "text", text: "done" }];
     }),
   });

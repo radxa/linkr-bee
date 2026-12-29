@@ -198,6 +198,38 @@ export function parseModels(payload, provider = AGENT_PROVIDERS[0].id) {
 const MAX_MODELS_BYTES = 1024 * 1024;
 const MODELS_TIMEOUT_MS = 15000;
 
+async function readModelsPayload(response) {
+  const tooLarge = () => new Error("models-too-large");
+  if (Number(response.headers?.get?.("content-length")) > MAX_MODELS_BYTES) {
+    response.body?.cancel?.().catch(() => {});
+    throw tooLarge();
+  }
+  // Count bytes emitted by fetch, including chunked and decompressed bodies.
+  const reader = response.body?.getReader?.();
+  const decoder = new TextDecoder();
+  if (!reader) {
+    const buffer = await response.arrayBuffer();
+    if (buffer.byteLength > MAX_MODELS_BYTES) throw tooLarge();
+    return JSON.parse(decoder.decode(buffer));
+  }
+  let received = 0, text = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      received += value.byteLength;
+      if (received > MAX_MODELS_BYTES) {
+        void reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    return JSON.parse(text + decoder.decode());
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 export async function fetchAgentModels(config, fetchImpl = globalThis.fetch, { signal = null, timeoutMs = MODELS_TIMEOUT_MS } = {}) {
   const { url, headers } = modelsRequest(config);
   const controller = new AbortController();
@@ -229,13 +261,12 @@ export async function fetchAgentModels(config, fetchImpl = globalThis.fetch, { s
     if (!response.ok) {
       throw Object.assign(new Error("models-http"), { code: "models-http", status: response.status });
     }
-    if (Number(response.headers?.get?.("content-length")) > MAX_MODELS_BYTES) {
-      throw Object.assign(new Error("models-format"), { code: "models-empty" });
-    }
     let payload;
     try {
-      payload = await response.json();
+      payload = await readModelsPayload(response);
     } catch {
+      if (signal?.aborted) throw signal.reason;
+      if (controller.signal.aborted) throw Object.assign(new Error("models-network"), { code: "models-network" });
       throw Object.assign(new Error("models-format"), { code: "models-empty" });
     }
     const models = parseModels(payload, config.provider);

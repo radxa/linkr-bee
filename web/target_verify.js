@@ -297,6 +297,16 @@ export function normalizeExpectation(kind, value) {
   return text;
 }
 
+// A shared journal may still contain a complete check when the next one
+// has only printed its identity. Never borrow evidence across that boundary.
+function latestVerification(text) {
+  const lines = markerLines(text);
+  const start = lines.findLastIndex(line => PATH_MARKER.test(line) || SUBJECT_MARKER.test(line));
+  if (start < 0) return lines;
+  const end = lines.indexOf("LINKR_VERIFY:done", start);
+  return lines.slice(start, end < 0 ? undefined : end + 1);
+}
+
 function findMarker(lines, pattern) {
   for (let i = lines.length - 1; i >= 0; i -= 1) {
     const match = pattern.exec(lines[i]);
@@ -323,7 +333,7 @@ function blockLines(lines, begin, end) {
  * measurement into a verification. Everything else is reported either way.
  */
 export function parseVerifyResult(text, expected = {}) {
-  const lines = markerLines(text);
+  const lines = latestVerification(text);
   const wantPath = expected.path === undefined || expected.path === null ? null : String(expected.path);
   const wantBytes = normalizeExpectedBytes(expected.bytes);
   const wantSha = normalizeExpectedSha256(expected.sha256);
@@ -428,7 +438,7 @@ export function parseVerifyResult(text, expected = {}) {
  * command and checked here for the same attribution reason as files.
  */
 export function parseServiceResult(text, expected = {}) {
-  const lines = markerLines(text);
+  const lines = latestVerification(text);
   const kind = expected.unit !== undefined && expected.unit !== null && expected.unit !== ""
     ? "unit"
     : expected.process !== undefined && expected.process !== null && expected.process !== ""

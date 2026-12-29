@@ -25,6 +25,8 @@ import { deviceIdentity, savedCheckpoint } from "../../web/agent_tasks.js";
 import { createTaskEvidence, executionReference, inputFingerprint } from "../../web/agent_task_state.js";
 export { validateAgentConfig } from "../../web/agent_config.js";
 
+const TOOL_JSON_LIMIT = 16000;
+
 /* One adapter per wire protocol. The configuration picks the protocol, so the
  * endpoint keeps being a plain base URL instead of a provider-specific path. */
 const PROVIDER_STREAMS = {
@@ -180,6 +182,35 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     if (device.getStatus().sessionId !== sessionId || modeChanged) throw new Error("Device session or mode changed. Start a new conversation.");
   };
   const result = (value) => ({ content: [{ type: "text", text: JSON.stringify(value) }], details: {} });
+  function serialPage(log) {
+    // Reserve room for the fixed observation reference added in afterToolCall.
+    // Escapes expand in JSON, and masked terminal controls count towards raw
+    // cursors. Re-read a shorter raw range instead of slicing visible text.
+    const prompt = getCurrentSystemPrompt(agent.state.messages) || buildSystemPrompt();
+    const historyLimit = Math.floor(historyBudget(prompt, agent.state.tools) * 0.8);
+    const pressure = page => {
+      const json = JSON.stringify(page);
+      // Context compaction measures the JSON string inside the tool message.
+      return Math.max(json.length / (TOOL_JSON_LIMIT - 256), JSON.stringify(json).length / historyLimit);
+    };
+    let page = { ...log, hasMore: log.cursor < log.latestCursor };
+    let ratio = pressure(page);
+    while (ratio > 1 && page.cursor > page.start + 1) {
+      const span = page.cursor - page.start;
+      const limit = Math.max(1, Math.floor(span / ratio * 0.98));
+      let shorter = device.readLog({ after: page.start, limit });
+      if (limit > 1 && /[\uD800-\uDBFF]$/.test(shorter.text)) {
+        shorter = device.readLog({ after: page.start, limit: limit - 1 });
+      }
+      if (shorter.cursor >= page.cursor) break;
+      page = { ...page, ...shorter, truncated: log.truncated || shorter.truncated,
+        truncatedByAgent: true, hasMore: true };
+      ratio = pressure(page);
+    }
+    readCursor = page.cursor ?? readCursor;
+    logRound = modelRound;
+    return result(page);
+  }
   const modelStream = createModelStream({ stream: providerStream, checkSession, onEvent });
   const searchDocs = docsSearch || createRadxaDocsSearch();
 
@@ -470,9 +501,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
         if (args.recent && args.after !== undefined) throw new Error("Choose recent or after, not both.");
         const log = device.readLog({ limit: args.limit ?? 6000, after: args.recent ? undefined : args.after ?? readCursor });
         // Explicit history reads reposition the next implicit page as well.
-        readCursor = log.cursor ?? readCursor;
-        logRound = modelRound;
-        return result({ ...log, hasMore: log.cursor < log.latestCursor });
+        return serialPage(log);
       },
     },
     {
@@ -571,9 +600,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
       execute: async (_id, args, signal) => {
         const log = await waitForSerialOutput({ ...args, signal, readLog: (options) => device.readLog(options),
           check: () => checkSession(signal) });
-        readCursor = log.cursor ?? readCursor;
-        logRound = modelRound;
-        return result(log);
+        return serialPage(log);
       },
     },
   ];
@@ -1036,7 +1063,7 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
      * tools already bound their output, and this catches anything that grows
      * past what a model can use in one turn. */
     afterToolCall: ({ toolCall, result: toolResult, isError }) => {
-      const limit = 16000;
+      const limit = TOOL_JSON_LIMIT;
       const boundToolJson = (value) => {
         let serialized = JSON.stringify(value);
         if (serialized.length <= limit) return serialized;

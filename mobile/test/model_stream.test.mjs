@@ -210,3 +210,41 @@ test("idle stall watchdog aborts a hung stream and retries when no content was e
   assert.equal(final.stopReason, "stop");
   assert.equal(final.content[0].text, "Recovered after stall");
 });
+
+for (const stage of ["connect", "next", "result"]) {
+  test(`timeouts settle a provider that ignores abort during ${stage}`, { timeout: 2000 }, async () => {
+    let attempts = 0;
+    const stuck = new Promise(() => {});
+    const runtime = createModelStream({ idleTimeoutMs: 20, maxRetries: 1, baseDelayMs: 0,
+      stream: () => {
+        attempts++;
+        if (stage === "connect") return stuck;
+        return {
+          [Symbol.asyncIterator]() { return this; },
+          next: () => stage === "next" ? stuck : Promise.resolve({ done: true }),
+          return: () => stuck,
+          result: () => stuck,
+        };
+      } });
+    const { final } = await collect(runtime);
+    assert.equal(attempts, 2);
+    assert.equal(final.stopReason, "error");
+    assert.match(final.errorMessage, /timed out/);
+  });
+}
+
+test("cancelling a non-cooperative provider keeps partial output without replay", { timeout: 2000 }, async () => {
+  const controller = new AbortController();
+  let attempts = 0;
+  const partial = message({ content: [{ type: "text", text: "received" }] });
+  const runtime = createModelStream({ stream: async function* () {
+    attempts++;
+    yield { type: "text_delta", partial, delta: "received" };
+    queueMicrotask(() => controller.abort());
+    await new Promise(() => {});
+  } });
+  const { final } = await collect(runtime, { signal: controller.signal });
+  assert.equal(attempts, 1);
+  assert.equal(final.stopReason, "aborted");
+  assert.deepEqual(final.content, partial.content);
+});

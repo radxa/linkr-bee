@@ -21,6 +21,22 @@ function failedMessage(model, error, signal, partial) {
   };
 }
 
+// Providers can ignore AbortSignal at connect, iteration or finalization.
+// Stop waiting ourselves and detach each listener as its operation settles.
+async function waitForProvider(pending, signal) {
+  let abort;
+  try {
+    return await new Promise((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      Promise.resolve(pending).then(resolve, reject);
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    });
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
 /* Retry only the current model request, before it has produced any content.
  * Never restart the Agent loop: a preceding UART/tool action may already have
  * happened. Even a partial tool call or thinking block makes a retry unsafe.
@@ -40,6 +56,8 @@ export function createModelStream({ stream, checkSession, onEvent, maxRetries = 
           for (;;) {
             let start, partial, contentStarted = false;
             const attemptController = new AbortController();
+            const attemptSignal = attemptController.signal;
+            let iterator;
             const forwardAbort = () => attemptController.abort(signal.reason);
             signal?.addEventListener("abort", forwardAbort, { once: true });
             let idleTimer = null;
@@ -60,9 +78,12 @@ export function createModelStream({ stream, checkSession, onEvent, maxRetries = 
               signal?.throwIfAborted();
               checkSession?.(signal);
               resetIdle();
-              const response = await stream(model, context, { ...options, signal: attemptController.signal });
-              for await (const event of response) {
-                signal?.throwIfAborted();
+              const response = await waitForProvider(stream(model, context, { ...options, signal: attemptSignal }), attemptSignal);
+              iterator = response[Symbol.asyncIterator]();
+              for (;;) {
+                const { done, value: event } = await waitForProvider(iterator.next(), attemptSignal);
+                attemptSignal.throwIfAborted();
+                if (done) { iterator = null; break; }
                 resetIdle();
                 partial = event.partial || partial;
                 if (event.type === "start") {
@@ -78,13 +99,15 @@ export function createModelStream({ stream, checkSession, onEvent, maxRetries = 
                   output.push(event);
                 }
               }
-              finalMessage ||= await response.result();
-              signal?.throwIfAborted();
+              finalMessage ||= await waitForProvider(response.result(), attemptSignal);
+              attemptSignal.throwIfAborted();
             } catch (error) {
               finalMessage = failedMessage(model, error, signal, partial);
             } finally {
               clearIdle();
               signal?.removeEventListener("abort", forwardAbort);
+              // A stalled iterator can also block return(). Cleanup is best effort.
+              if (iterator) void Promise.resolve().then(() => iterator.return?.()).catch(() => {});
             }
             const retryable = timedOut || isRetryableAssistantError(finalMessage);
             const canRetry = !signal?.aborted && !contentStarted && !partial?.content?.length && !finalMessage.content.length &&

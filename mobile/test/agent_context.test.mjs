@@ -205,6 +205,23 @@ test('compaction keeps system at index 0, starts non-system with user, and avoid
   checkPairs(compact);
 });
 
+test('evicting all prior turns keeps the latest question unanswered across compactions', () => {
+  const active = { ...user('Check the latest boot only'), linkrTaskId: 'active' };
+  const prior = assistant([{ type: 'text', text: 'x'.repeat(24000) }]);
+  const options = { taskId: 'active', taskState: { plan: [{ title: 'Observe', status: 'pending' }] } };
+  let messages = [{ role: 'system', content: 'Trusted' }, user('old'), prior, active];
+  for (let i = 0; i < 3; i++) {
+    messages = compactAgentContext(messages, 6000, options);
+    assert.deepEqual(messages.at(-1), active);
+    assert.equal(messages.filter(m => m.diagnosticTaskState).length, 1);
+    assert.equal(messages.filter(m => m.diagnosticMemory).length, 1);
+    const request = convertMessages({ id: 'test', provider: 'test', api: 'openai-completions', input: ['text'] },
+      { messages }, {});
+    assert.deepEqual(request.map(m => m.role), ['user', 'assistant', 'user']);
+    assert.match(JSON.stringify(request.at(-1).content), /Check the latest boot only/);
+  }
+});
+
 test('settleAgentHistory drops orphaned leading toolResult messages', () => {
   const orphan = {
     role: 'toolResult', toolCallId: 'gone-call', toolName: 'read_serial_log', isError: false,

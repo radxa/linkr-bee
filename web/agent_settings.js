@@ -131,7 +131,7 @@ const labels = {
   busy: ["Agent 正在运行，请先返回对话并停止，再修改配置。", "Agent is running. Return to the conversation and stop it before editing configuration."],
 };
 
-export function createAgentSettings({ section, tab, getLang, onChange, bindingAction, control = null }) {
+export function createAgentSettings({ section, tab, getLang, onChange, bindingAction, control = null, onPromptBusy }) {
   if (!available) return null;
   section.hidden = tab.hidden = false;
   section.closest(".controls").classList.add("has-agent-settings");
@@ -190,18 +190,23 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     el.textContent = message;
     el.classList.toggle("field-error", failed);
   }
-  let fetchingModels = false;
   let fetchController = null;
-  let fetchSeq = 0;
+  function finishModelFetch(controller) {
+    if (fetchController !== controller) return;
+    fetchController = null;
+    importer.setBusy(busy);
+    $("agentModelFetch").disabled = false;
+  }
   function cancelModelFetch() {
     if (fetchController) {
       fetchController.abort();
-      fetchController = null;
+      finishModelFetch(fetchController);
     }
-    fetchSeq += 1;
+    $("agentModelOptions").textContent = "";
+    showModelStatus("");
   }
   async function fetchModels() {
-    if (busy || importing || fetchingModels) return;
+    if (busy || importing || fetchController) return;
     if (!isValidEndpoint(inputs.endpoint.value)) {
       inputs.endpoint.setAttribute("aria-invalid", "true");
       showModelStatus("fetchEndpoint", {}, true);
@@ -216,11 +221,8 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
       focusField(headersInput);
       return;
     }
-    cancelModelFetch();
-    const mySeq = fetchSeq;
     const controller = new AbortController();
     fetchController = controller;
-    fetchingModels = true;
     importer.setBusy(true);
     const button = $("agentModelFetch");
     button.disabled = true;
@@ -232,7 +234,7 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
         headers: requestHeaders,
         provider: inputs.provider.value || AGENT_PROVIDERS[0].id,
       }, undefined, { signal: controller.signal });
-      if (mySeq !== fetchSeq) return;
+      if (fetchController !== controller) return;
       const list = $("agentModelOptions");
       list.textContent = "";
       for (const model of models) {
@@ -244,18 +246,13 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
       // Choosing is the point: put the caret where the list opens.
       if (!inputs.model.value.trim()) inputs.model.focus();
     } catch (error) {
-      if (mySeq !== fetchSeq || controller.signal.aborted) return;
+      if (fetchController !== controller || controller.signal.aborted) return;
       if (error?.code === "models-unauthorized") showModelStatus("fetchUnauthorized", {}, true);
       else if (error?.code === "models-http") showModelStatus("fetchHttp", { status: error.status ?? "?" }, true);
       else if (error?.code === "models-empty") showModelStatus("fetchEmpty", {}, true);
       else showModelStatus("fetchNetwork", {}, true);
     } finally {
-      if (mySeq === fetchSeq) {
-        fetchController = null;
-        fetchingModels = false;
-        importer.setBusy(busy);
-        button.disabled = false;
-      }
+      finishModelFetch(controller);
     }
   }
   /* The provider and reasoning selects are driven by the shared option lists, so
@@ -424,6 +421,7 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     if (busy || importing) return;
     cancelAutosave();
     try { clearAgentConfig(localStorage); } catch { showStatus("clearError", true); return; }
+    cancelModelFetch();
     config = null;
     fill();
     resetErrors();
@@ -466,11 +464,11 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     // A list fetched for a previous address or key is no longer evidence.
     if (["vendor", "endpoint", "apiKey", "provider"].includes(name)) {
       cancelModelFetch();
-      showModelStatus("");
     }
     showStatus("dirty");
   });
   headersInput.addEventListener("input", () => {
+    cancelModelFetch();
     resetErrors();
     showStatus("dirty");
   });
@@ -585,9 +583,9 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
       }
       const previous = config;
       config = saveAgentConfig(localStorage, validated);
+      cancelModelFetch();
       fill();
       resetErrors();
-      showModelStatus("");
       setBoardStatus("boardConfigLoaded");
       if (configChanged(previous, config)) onChange?.();
     } catch (error) {
@@ -625,10 +623,7 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     $("agentBoardConfigSave").disabled = busy || importing || boardBusy;
     $("agentBoardConfigLoad").disabled = busy || importing || boardBusy;
     $("agentBoardConfigClear").disabled = busy || importing || boardBusy;
-    for (const id of ["boardPromptText", "boardPromptSave", "boardPromptLoad", "boardPromptClear"]) {
-      const el = document.getElementById(id);
-      if (el && (busy || importing)) el.disabled = true;
-    }
+    onPromptBusy?.(busy || importing);
   }
   const importer = createCLIProxySettings({ section, getLang,
     onPending(value) { importing = value; updateConfigControls(); },
@@ -636,7 +631,8 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
       const previous = config;
       const saved = saveAgentConfig(localStorage, draft);
       config = saved;
-      fill(); resetErrors(); showModelStatus(""); showStatus("saved");
+      cancelModelFetch();
+      fill(); resetErrors(); showStatus("saved");
       if (JSON.stringify(previous) !== JSON.stringify(saved)) onChange?.();
     },
   });
@@ -656,7 +652,7 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     getConfig: () => config && { ...config },
     setBusy(value) {
       busy = value;
-      importer.setBusy(value || fetchingModels);
+      importer.setBusy(value || Boolean(fetchController));
       updateConfigControls();
       $("targetBindingFields").disabled = value;
       renderStatus();

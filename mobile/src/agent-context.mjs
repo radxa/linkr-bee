@@ -282,6 +282,14 @@ function attachSummary(context, template, memoryEntries, statePayload) {
     ...(statePayload?.text ? { diagnosticTaskState: true } : {}),
   };
   const firstUser = context.findIndex((message) => message.role === "user");
+  // If all prior turns were evicted, give the historical summary its own
+  // exchange. The provider must still see the active request as unanswered.
+  if (firstUser >= 0 && firstUser === context.length - 1) {
+    context.splice(firstUser, 0, {
+      role: "user", timestamp: template.timestamp, diagnosticSummaryAnchor: true,
+      content: [{ type: "text", text: "Summarize earlier context for reference only." }],
+    });
+  }
   if (firstUser >= 0) {
     const next = context[firstUser + 1];
     if (next?.role === "assistant") {
@@ -317,6 +325,7 @@ export function compactAgentContext(messages, maxChars = MAX_CONTEXT_CHARS, { ta
   let carriedMemory = [];
   let context = [];
   for (const message of rest) {
+    if (message.diagnosticSummaryAnchor) continue;
     if (message.diagnosticMemory || message.diagnosticTaskState) hadSynthetic = true;
     const isArray = Array.isArray(message.content);
     const hasSummaryPart = isArray && message.content.some((part) => part?.diagnosticSummary);
@@ -344,7 +353,7 @@ export function compactAgentContext(messages, maxChars = MAX_CONTEXT_CHARS, { ta
     throw new Error('Active task instructions exceed the context budget. Increase the context window or start a shorter task; original constraints were not discarded.');
   }
   const withSystem = () => [...leadingSystem, ...context];
-  const template = context.findLast((message) => message.role === "assistant");
+  const template = rest.findLast((message) => message.role === "assistant");
   const computeState = () => (template && taskState)
     ? taskStatePayload(taskState, Math.min(5000, Math.floor(maxChars / 4)), omittedSkillNames(context, taskState.loadedSkills))
     : null;
@@ -364,7 +373,12 @@ export function compactAgentContext(messages, maxChars = MAX_CONTEXT_CHARS, { ta
   for (let i = 0; i < context.length && size() > maxChars; i++) {
     if (context[i].role === "toolResult" && i !== lastTool) context[i] = toolExcerpt(context[i], 1200);
   }
-  if (size() > maxChars) context = context.map((message) => message.role === "toolResult" ? toolExcerpt(message, 1200) : message);
+  // The serial reader already advanced to the end of this page. Evict older
+  // exchanges before abbreviating the only copy the model has yet to see.
+  const latestPage = context.at(-1)?.role === "toolResult" &&
+    ["read_serial_log", "wait_for_serial_output"].includes(context.at(-1).toolName)
+    ? context.at(-1) : null;
+  if (size() > maxChars && !latestPage) context = context.map((message) => message.role === "toolResult" ? toolExcerpt(message, 1200) : message);
 
   // Without an assistant template, do not invent provider metadata or edit a
   // user's text. The active runtime fails locally; legacy callers keep history.
@@ -413,6 +427,12 @@ export function compactAgentContext(messages, maxChars = MAX_CONTEXT_CHARS, { ta
     let end = start + 1;
     if (context[start].role === "assistant") {
       while (context[end]?.role === "toolResult") end++;
+    }
+    if (latestPage && context[end - 1] === latestPage) {
+      if (memory.length) { memory.shift(); continue; }
+      if (size() <= maxChars) break;
+      context[end - 1] = toolExcerpt(latestPage, 1200);
+      continue;
     }
     memory.push(...summarize(context.splice(start, end - start)));
   }
