@@ -122,24 +122,22 @@ test("a tap focuses the terminal for typing", async ({ page, context }) => {
     .toContain("xterm-helper-textarea");
 });
 
-test("single tap cycles focus to reopen hidden IME and blurs when IME is visible", async ({ page, context }) => {
-  await openTerminal(page, { android: true });
-  const box = await page.locator(".xterm-screen").boundingBox();
-  const client = await context.newCDPSession(page);
-  let nextTouchId = 10;
-  const tap = async () => {
-    const id = ++nextTouchId;
-    const rect = await page.locator(".xterm-screen").boundingBox();
-    const x = rect.x + rect.width / 2;
-    const y = rect.y + Math.min(rect.height / 2, 120);
-    await client.send("Input.dispatchTouchEvent", {
-      type: "touchStart",
-      touchPoints: [{ x, y, radiusX: 8, radiusY: 8, force: 1, id }],
-    });
-    await page.waitForTimeout(30);
-    await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
-  };
+async function tapTerminal(page) {
+  const rect = await page.locator(".xterm-screen").boundingBox();
+  await page.touchscreen.tap(rect.x + rect.width / 2, rect.y + rect.height / 2);
+}
 
+async function setKeyboardHeight(page, height) {
+  await page.evaluate((value) => {
+    Object.defineProperty(visualViewport, "height", { configurable: true, get: () => value });
+    visualViewport.dispatchEvent(new Event("resize"));
+  }, height);
+}
+
+test("single tap cycles focus to reopen hidden IME and blurs when IME is visible", async ({ page }) => {
+  await openTerminal(page, { android: true });
+  const textarea = page.locator(".xterm-helper-textarea");
+  await textarea.evaluate((el) => el.setAttribute("inputmode", "text"));
   // Focus the textarea while the soft keyboard is still hidden.
   await page.evaluate(() => {
     window.__focusEvents = [];
@@ -149,31 +147,89 @@ test("single tap cycles focus to reopen hidden IME and blurs when IME is visible
     window.__terminalTest.state.term.focus();
     window.__focusEvents.length = 0;
   });
-  await tap();
+  await tapTerminal(page);
   expect(await page.evaluate(() => window.__focusEvents)).toEqual(["blur", "focus"]);
-  expect(await page.evaluate(() => document.activeElement?.className || ""))
-    .toContain("xterm-helper-textarea");
+  await expect(textarea).toBeFocused();
+  await expect(textarea).toHaveAttribute("inputmode", "text");
 
-  // Simulate Android IME visible (visualViewport shrunk).
-  await page.evaluate(() => {
-    Object.defineProperty(visualViewport, "height", { configurable: true, get: () => 420 });
-    visualViewport.dispatchEvent(new Event("resize"));
-  });
+  await setKeyboardHeight(page, 590);
   await expect(page.locator("#focusTerminalButton")).toHaveAttribute("aria-pressed", "true");
-  await tap();
-  await expect.poll(() => page.evaluate(() => document.activeElement?.className || ""))
-    .not.toContain("xterm-helper-textarea");
+  await tapTerminal(page);
+  await expect(textarea).not.toBeFocused();
+  await expect(textarea).toHaveAttribute("inputmode", "none");
+  await expect(textarea).toHaveJSProperty("readOnly", true);
 
-  // After IME hides, a subsequent tap focuses the textarea again.
-  await page.evaluate(() => {
-    Object.defineProperty(visualViewport, "height", { configurable: true, get: () => 844 });
-    visualViewport.dispatchEvent(new Event("resize"));
+  await setKeyboardHeight(page, 844);
+  await expect(page.locator("html")).not.toHaveClass(/soft-keyboard-open/);
+  await tapTerminal(page);
+  await expect(textarea).toBeFocused();
+  await expect(textarea).toHaveAttribute("inputmode", "text");
+  await expect(textarea).toHaveJSProperty("readOnly", false);
+});
+
+test("reopening the Android IME then scrolling ignores the previous tap's blur timers", async ({ page, context }) => {
+  await page.clock.install();
+  await openTerminal(page, { android: true });
+  await page.evaluate(() => window.__terminalTest.state.term.focus());
+  await setKeyboardHeight(page, 590);
+  await expect(page.locator("#focusTerminalButton")).toHaveAttribute("aria-pressed", "true");
+  // Keep the scroll within the old 400/800 ms guards even on a busy runner.
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+  await tapTerminal(page);
+  await setKeyboardHeight(page, 844);
+  await page.clock.runFor(64);
+  await tapTerminal(page);
+  await setKeyboardHeight(page, 590);
+  await page.clock.runFor(144);
+  const textarea = page.locator(".xterm-helper-textarea");
+  await expect(textarea).toBeFocused();
+  const viewportY = () => page.evaluate(() => window.__terminalTest.state.term.buffer.active.viewportY);
+  const before = await viewportY();
+  const box = await page.locator(".xterm-screen").boundingBox();
+  await touchDrag(context, page, { startY: box.y + box.height / 2, deltaY: 120 });
+  await page.clock.runFor(850);
+  expect(await viewportY()).toBeLessThan(before);
+  await expect(textarea).toBeFocused();
+});
+
+test("disconnect during Android IME dismissal preserves xterm's read-only state", async ({ page }) => {
+  await page.clock.install();
+  await openTerminal(page, { android: true });
+  await page.evaluate(() => window.__terminalTest.state.term.focus());
+  await setKeyboardHeight(page, 590);
+  await expect(page.locator("#focusTerminalButton")).toHaveAttribute("aria-pressed", "true");
+  await tapTerminal(page);
+  const textarea = page.locator(".xterm-helper-textarea");
+  await expect(textarea).toHaveAttribute("inputmode", "none");
+  await page.evaluate(() => window.__terminalTest.setConnected(false));
+  await page.clock.fastForward(1350);
+  await expect(textarea).not.toHaveAttribute("inputmode");
+  await expect(textarea).toHaveJSProperty("readOnly", true);
+  await expect(textarea).not.toBeFocused();
+});
+
+test("a normal tap cannot clear a temporary xterm input restriction", async ({ page }) => {
+  await openTerminal(page, { android: true });
+  await page.evaluate(() => { window.__terminalTest.state.term.options.disableStdin = true; });
+  await tapTerminal(page);
+  await expect(page.locator(".xterm-helper-textarea")).toHaveJSProperty("readOnly", true);
+});
+
+test.describe("desktop with an additional touch screen", () => {
+  test.use({ isMobile: false, hasTouch: false, viewport: { width: 1280, height: 840 } });
+  test("touching the focused terminal keeps hardware keyboard input active", async ({ page, context }) => {
+    await openTerminal(page);
+    expect(await page.evaluate(() => matchMedia("(pointer: fine)").matches)).toBe(true);
+    await page.evaluate(() => window.__terminalTest.state.term.focus());
+    // CDP can send a secondary touch without changing the primary pointer.
+    const client = await context.newCDPSession(page);
+    const box = await page.locator(".xterm-screen").boundingBox();
+    await client.send("Input.dispatchTouchEvent", {
+      type: "touchStart", touchPoints: [{ x: box.x + 90, y: box.y + 98, id: 1 }],
+    });
+    await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
   });
-  await expect(page.locator("#focusTerminalButton")).toHaveAttribute("aria-pressed", "false");
-  await page.waitForTimeout(50);
-  await tap();
-  await expect.poll(() => page.evaluate(() => document.activeElement?.className || ""), { timeout: 2000 })
-    .toContain("xterm-helper-textarea");
 });
 
 test("the keyboard button follows the keyboard, not just focus", async ({ page }) => {
