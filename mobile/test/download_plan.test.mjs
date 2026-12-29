@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { isGuardedCommand } from '../../web/agent_execution_policy.js';
 import { targetDownloadPlan } from '../../web/download_plan.js';
 import { fetchDownload, requestComputerDownload } from '../../web/local_download.js';
 const probe={executionStatus:'completed',exitCode:0,evidence:'LINKR_TOOL:curl\nLINKR_TOOL:sha256sum\n'};
@@ -20,6 +21,7 @@ test('without hard links, a concurrent destination wins even if mv reports succe
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'image.bin');
   const { command } = targetDownloadPlan({ url: 'https://example.org/a', path }, probe);
+  assert.equal(isGuardedCommand(command), false, 'normal downloads must not be classified as forced removal');
   const run = move => spawnSync('/bin/sh', ['-c', `
     curl() { printf payload > "$4"; }
     sha256sum() { printf hash; }

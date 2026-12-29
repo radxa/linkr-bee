@@ -31,7 +31,7 @@
     "web/serial_observation.js": "4033912cf0cde1bbde2906f3e8c2af67328685dba8ba3e30dd8d72ba13efde89",
     "mobile/src/agent-prompt.mjs": "f27abdeefe1aea8586b10df5a0511b5d1527708756ebc1b087e75c779273974a",
     "mobile/src/agent-tool-groups.mjs": "1609bfca16a5086adefbeabba1d2823b9f1b7ba5d703a8961acd390104ae1a5e",
-    "web/download_plan.js": "2b44672bb7aafaa4f1cff22fda0016064ca2ff848ee4af30736cf78da836baab",
+    "web/download_plan.js": "c0e10203a76b7de37cb3c1f3b53a0647337987d772b08ee0c995bc5c28ac5c92",
     "web/target_files.js": "d70c05b199b54d1b7150d29e092847d27777936ffc0718f72160436934e13573",
     "web/target_verify.js": "61165ff3394f692613e25c5e69d8521233f1c753dc0f345560fea1acc96cf82a",
     "web/serial_watch.js": "3a087b4efc08bd0fdc135fe39e9091a18f7c7470651f38c67908aa366c503418",
@@ -45,5 +45,5 @@
     "mobile/src/pi-agent.mjs": "ec63431992a3e3d1d81ec5764e53e74eb8f50f3746df5d9406e325428b3fb11e",
     "mobile/src/agent-runtime.mjs": "ab508721b5ca41d8d793cbba1f247a89741fae6af802fd92df6ff519c0086b84"
   },
-  "sha256": "dd4815b4f32ebdb09f62e96ce89359a3c7aa8720e357890e0311d4c89b530ea7"
+  "sha256": "9faac6f7e9beb9f66b24a7b1d7b6caddda5e2beb2b1c7692e01e72736e6b08ab"
 }

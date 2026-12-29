@@ -19,7 +19,13 @@ export function targetDownloadPlan(args, probe) {
   const hash = checksum === "sha256sum" ? 'sha256sum "$p"' : checksum === "shasum" ? 'shasum -a 256 "$p"' : 'openssl dgst -sha256 "$p"';
   // On filesystems without hard links, mv -n can report success after
   // skipping a concurrent destination. Only a consumed part file is a save.
-  const publish = 'if ln "$p" "$d" 2>/dev/null; then rm "$p" || exit; elif [ ! -e "$d" ]; then mv -n "$p" "$d" || exit; test ! -e "$p" || exit 73; else exit 73; fi';
-  const command = `d=${quote(path)}; test ! -e "$d" || exit 73; p=$(mktemp "$d.part.XXXXXX") || exit; printf 'LINKR_PART:%s\\n' "$p"; ${fetch}${quote(url)} || exit; h=$(${hash}) || exit; h=\${h${checksum === "openssl" ? "##* " : "%% *"}}; printf '\\nLINKR_SHA256:%s\\n' "$h"; ${sha256 ? `test "$h" = ${quote(sha256)} || exit 65; ` : ""}test ! -d "$d" || exit 73; ${publish}; test -f "$d" || exit 73; printf 'LINKR_BYTES:'; wc -c < "$d"`;
+  const publish = [
+    'test ! -e "$d" || exit 73',
+    'if ln "$p" "$d" 2>/dev/null; then linked=1; else ' +
+      'linked=0; test ! -e "$d" || exit 73; mv -n "$p" "$d" || exit; test ! -e "$p" || exit 73; fi',
+    'test -f "$d" || exit 73',
+    'if [ "$linked" = 1 ]; then rm "$p" || exit; fi',
+  ].join('; ');
+  const command = `d=${quote(path)}; test ! -e "$d" || exit 73; p=$(mktemp "$d.part.XXXXXX") || exit; printf 'LINKR_PART:%s\\n' "$p"; ${fetch}${quote(url)} || exit; h=$(${hash}) || exit; h=\${h${checksum === "openssl" ? "##* " : "%% *"}}; printf '\\nLINKR_SHA256:%s\\n' "$h"; ${sha256 ? `test "$h" = ${quote(sha256)} || exit 65; ` : ""}${publish}; printf 'LINKR_BYTES:'; wc -c < "$d"`;
   return { command, metadata: { destination: "target", path, url, downloader, checksum, expectedSha256: sha256 || null } };
 }
