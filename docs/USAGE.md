@@ -99,27 +99,22 @@ to the terminal. Serial settings and bridge diagnostics use BLE management; they
 are not sent as commands to the target shell and are not available over a
 LAN-only session.
 
-### Board panel (Linkr Bee X1.0)
+### Board panel
 
-The **Board** section appears for the Linkr Bee X1.0 accessory. It drives the
-board's own hardware over the same encrypted management channel as the serial
-settings; nothing here is written to the target's UART.
+The **Board** section shows controls for the hardware the board supports.
+Commands travel over the encrypted management channel and never reach the
+target UART.
 
-- **Status LED** is white when idle (no client, WiFi not associated), amber with
-  WiFi associated but no client using it, blue with a Bluetooth client, green
-  with a LAN (WebSocket) client, and cyan during AI takeover, in that priority
-  order (AI > LAN > Bluetooth > WiFi > idle). "On the network, standing by" and
-  "in use" are therefore different colours, and a Bluetooth client is no longer
-  hidden by a WiFi link that is merely up. While the pairing window is open
-  (after pressing the pairing key) the pixel **breathes blue** — brightening and
-  dimming over two seconds — so a board waiting to be paired is recognisable
-  without a host. The invitation outranks the Bluetooth client colour, since
-  the link being paired is already up, but stays below LAN and AI so a console
-  in use keeps its colour; pairing completion or the end of the window hands
-  the pixel straight back to the connection state. UART RX/TX blinks the
-  current colour (5 Hz under continuous traffic); while idle that reads as
-  white blinking. **Apply** and **Off** preview a colour or darkness
-  for five seconds, then automatic status resumes; AI takes priority over previews.
+- **Status LED** is white at idle. On **Bee X1.0**, Bluetooth is blue and
+  WiFi is white, even when both are connected. On the **S3 bench board**,
+  an authenticated LAN client is green, Bluetooth is blue and WiFi standby
+  is amber, in descending priority. AI takeover is cyan and takes priority
+  on both boards. Brightness defaults to 30%.
+  On boards with a pairing key, the LED breathes blue in a two-second cycle
+  until pairing completes or the window closes. AI and the S3 LAN indication
+  take priority over pairing. UART traffic blinks the current colour at 5 Hz
+  under sustained load. **Apply** and **Off** preview a colour or darkness
+  for five seconds unless AI has control.
   The shared Web/mobile/HarmonyOS assistant reports its running state; older
   clients need the explicit AI notification protocol described in
   [Multi-client sessions](MULTI_CLIENT.md#management-protocol).

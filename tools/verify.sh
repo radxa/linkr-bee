@@ -63,6 +63,8 @@ for board in $boards; do
     grep -qx 'CONFIG_SOC_ESP32C3=y' "$config"
     grep -qx 'CONFIG_FLASH_SIZE=4096' "$config"
     grep -qx 'CONFIG_LINKR_BLE_BRIDGE_RGB_STATUS_LED=y' "$config"
+    grep -qx '# CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS is not set' "$config"
+    grep -qx 'CONFIG_LINKR_BLE_BRIDGE_RGB_BRIGHTNESS=30' "$config"
     grep -qx 'CONFIG_LINKR_BLE_BRIDGE_OPTO_SWITCH=y' "$config"
     grep -qx 'CONFIG_LINKR_BLE_BRIDGE_IR=y' "$config"
     grep -qx 'CONFIG_LINKR_BLE_BRIDGE_IR_TX=y' "$config"
@@ -145,6 +147,8 @@ for board in $boards; do
     n16r8_config="$n16r8_dir/zephyr/.config"
     python3 "$repo_dir/tools/esp_simpleboot_image.py" --check "$n16r8_dir/zephyr/zephyr.bin"
     for variant in "$build_dir" "$n16r8_dir"; do
+      grep -qx 'CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS=y' "$variant/zephyr/.config"
+      grep -qx 'CONFIG_LINKR_BLE_BRIDGE_RGB_BRIGHTNESS=30' "$variant/zephyr/.config"
       dts="$variant/zephyr/zephyr.dts"
       grep -Fq 'zephyr,linkr-ble-uart = &uart1;' "$dts"
       grep -Fq 'zephyr,console = &usb_serial;' "$dts"

@@ -225,6 +225,15 @@ int main(int argc, char **argv)
         linkr_status_led_pairing(false); advance(2200); expect(0, 0, 10);
         linkr_status_led_ble(false); advance(2300); expect(77, 77, 77);
         advance(2700); expect(77, 77, 77);
+    } else if (scenario == 17) {
+        linkr_status_led_wifi(true); advance(300); expect(77, 77, 77);
+        linkr_status_led_lan_client(true); advance(400); expect(77, 77, 77);
+        linkr_status_led_ai(true); advance(500); expect(0, 7, 7);
+        linkr_status_led_ai(false); advance(600); expect(77, 77, 77);
+        linkr_status_led_activity(); advance(610); expect(0, 0, 0);
+        advance(690); expect(77, 77, 77);
+        linkr_status_led_lan_client(false); advance(800); expect(77, 77, 77);
+        linkr_status_led_wifi(false); advance(900); expect(0, 0, 10);
     } else if (scenario == 6) {
         linkr_status_led_ai(true); advance(200); expect(0, 7, 7);
         advance(15199); expect(0, 7, 7);

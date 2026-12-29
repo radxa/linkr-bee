@@ -37,10 +37,8 @@
 #endif
 
 /*
- * Ask the runtime where the PSRAM shared heap actually starts and compare it
- * against the end of .ext_ram.bss. Link-time checks cannot see this: the pool
- * is registered at the mapped region start, which only clears the section when
- * CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY is set (see src/ext_ram.c).
+ * Check the linker heap window registered by Zephyr 4.5 against the end
+ * of external BSS and the usable HAL mapping. Runs after heap setup.
  *
  * Returns 0 when clear or when the target has no PSRAM; -EFAULT when the pool
  * overlaps the section; -ENOSPC when the linker heap window ends outside the

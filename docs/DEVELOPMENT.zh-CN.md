@@ -129,7 +129,8 @@ VCC-GND YD-ESP32-S3 V1.4 默认用 UART1 连接目标设备。将 GPIO17（Bee T
 指示灯使用 UART0（GPIO43/44）。按默认接线，Bee 复位时目标串口不会收到启动日志。
 
 V1.4 原理图将 U1 标为 XL-5050RGBC-WS2812B，GPIO48 按 24 位 GRB 格式驱动。
-灯不亮时可检查 RGB 焊桥是否已连通。该灯以 30% 亮度跟随桥状态：空闲白、
+灯不亮时可检查 RGB 焊桥是否已连通。S3 启用 `CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS`，
+以 30% 亮度显示桥接状态，空闲白、
 仅 WiFi 关联琥珀、BLE 客户端蓝、LAN（WebSocket）客户端绿、AI 会话青
 （AI > LAN > BLE > WiFi > 空闲）；`@l` 设色后显示 5 秒预览，驱动在 IRAM 中生成波形。
 启用配对 GPIO 校验的板型在授权窗口打开期间还会让同一像素蓝色呼吸
@@ -548,16 +549,20 @@ UART RX 字节（SBC console 输出）会被缓存，并定期 HTTP PUT 到 `<we
 | `@k?` | `@linkr stacks?` | 以 used/size 字节读取每个线程的栈高水位（编译选项，默认关闭） |
 | `@h` | `@linkr help` | 列出可用命令 |
 
-带 PSRAM 的目标会在 `sys` 帧里附带 `ext_ram=<状态>`：`ok` 表示启动检查确认
-共享堆落在映射区内，`overlap`、`overflow`、`unavailable` 是失败原因，
-`unchecked` 表示检查没有执行。没有 PSRAM 的目标不返回这个字段。
+带 PSRAM 的目标在 `sys` 帧中返回 `ext_ram=<状态>`。`ok` 表示链接器划定的堆位于
+外部 BSS 之后，且整个堆都落在 HAL 报告的可用映射内。Zephyr 4.5 在进入 `main()`
+前已注册共享堆，启动诊断只能报告布局，无法阻止初始化阶段的错误。其他状态包括
+`overlap`、`overflow`、`unavailable` 和 `unchecked`。无 PSRAM 的目标省略此字段。
 
-`@k?` 为每个存活线程返回一帧 `@stack <名称> <used>/<size>`。内核统计栈底仍然
-保留 0xaa 填充值的字节数，因此 `used` 就是该线程创建以来的高水位。线程名里的
-空格会替换成 `_`，保证整帧仍是 token 列表。一条管理响应最多 512 字节，所以
-一页放满时末尾返回 `@stack more=<索引>`（全部列完则是 `@stack done`），再用
-`@k? <索引>` 从该处继续。刚启动时线程还没跑过，数字只反映入口点，跑一段时间
-后才有参考价值。
+`@k?` 一次采集最多 64 个存活线程的快照。每行 `@stack <名称> <used>/<size>`
+以字节为单位，依据栈底未被改写的 0xaa 填充值估算线程创建以来的栈使用峰值。
+名称中的空格与等号替换为下划线。建议在典型负载下运行一段时间后再测量。
+
+单条管理响应上限为 512 字节，末尾为 `@stack done` 或 `@stack more=<游标>`。
+在同一 BLE 连接上将返回的十进制数原样传给 `@k? <游标>` 即可继续。
+不带游标的查询会替换本连接的快照。收到 `ERR stacks cursor` 时重新发送 `@k?`。
+线程超过 64 个或采集失败时返回 `ERR stacks capture=<errno>`，不会将残缺的列表标为完成。
+快照每个 BLE 连接槽占用约 2 KiB，N16R8 使用 PSRAM，无 PSRAM 的板型开启后使用内部 SRAM。
 
 这个命令是编译选项 `CONFIG_LINKR_BLE_BRIDGE_STACK_DIAGNOSTICS`，默认关闭。
 高水位只有在每个线程创建时把栈填成 0xaa 才能读出来，而这次填充事后补不了，

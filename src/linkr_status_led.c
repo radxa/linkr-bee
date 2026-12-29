@@ -32,27 +32,8 @@ static const struct linkr_rgb led_activity_color = {
 	.g = (CONFIG_LINKR_BLE_BRIDGE_RGB_ACTIVITY_COLOR >> 8) & 0xff,
 	.b = CONFIG_LINKR_BLE_BRIDGE_RGB_ACTIVITY_COLOR & 0xff,
 };
-/* Dim colours keep the single pixel's power and glare low.
- *
- * Five states, each one fact, in one priority order:
- *   white  - nothing attached, not on WiFi: the board is up and healthy
- *   amber  - WiFi is associated but no client is attached (online, idle)
- *   blue   - a BLE client is attached
- *   green  - a LAN (WebSocket) client is attached: the network is in use
- *   cyan   - an AI session holds the console
- *
- * A client outranks a bare association, so "on the network, nobody using it"
- * and "someone is using it" are different colours, and a BLE client is no
- * longer hidden by a WiFi link that is merely up.
- *
- * A sixth indication sits on top of the colour, not beside it: while the
- * pairing window is open (the key was pressed, or is still held) the pixel
- * breathes blue. It outranks the BLE client because the link that is pairing
- * is already up, and "someone touched the board, pairing is allowed" is the
- * fact the user just asked to see. It stays below LAN and AI so a console
- * that is genuinely in use keeps its own colour. Priority: AI > LAN >
- * pairing > BLE > WiFi > idle.
- */
+/* X1.0 uses white for WiFi even with a BLE client attached. The S3
+ * distinguishes WiFi standby (amber) from an active LAN client (green). */
 #if !defined(CONFIG_LINKR_BLE_BRIDGE_RGB_MANUAL_ONLY)
 static const struct linkr_rgb led_blue = {0, 0, 32};
 /* Idle white. Tuned on the X1.0 part, whose green die is the efficient one:
@@ -63,10 +44,12 @@ static const struct linkr_rgb led_blue = {0, 0, 32};
  * correction. */
 static const struct linkr_rgb led_white = {255, 255, 255};
 static const struct linkr_rgb led_cyan = {0, 24, 24};
+#if defined(CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS)
 /* Amber for a bare WiFi association: red-dominant because the same efficient
  * green die would otherwise turn an even mix yellow-green. */
 static const struct linkr_rgb led_amber = {48, 16, 0};
 static const struct linkr_rgb led_green = {0, 32, 0};
+#endif
 #endif
 #define LED_BLINK_MS 100
 #define LED_PREVIEW_MS 5000
@@ -122,12 +105,14 @@ static struct linkr_rgb led_color(int64_t now, const char **reason)
 		*reason = "preview";
 		return led_base;
 	}
+#if defined(CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS)
 	/* A client that is actually attached outranks a link that is merely up,
 	 * so WiFi association shows amber only when nothing is using it. */
 	if (led_lan_connected) {
 		*reason = "lan";
 		return led_green;
 	}
+#endif
 	if (led_pairing) {
 		/* Breathe blue while pairing is permitted: a triangle ramp between
 		 * LED_PAIRING_MIN_PERCENT and full logical blue. The output stage
@@ -150,14 +135,22 @@ static struct linkr_rgb led_color(int64_t now, const char **reason)
 			.r = 0, .g = 0, .b = (uint8_t)(led_blue.b * percent / 100),
 		};
 	}
+#if !defined(CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS)
+	if (led_wifi_connected || led_lan_connected) {
+		*reason = "wifi";
+		return led_white;
+	}
+#endif
 	if (led_ble_connected) {
 		*reason = "ble";
 		return led_blue;
 	}
+#if defined(CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS)
 	if (led_wifi_connected) {
 		*reason = "wifi";
 		return led_amber;
 	}
+#endif
 	*reason = "idle";
 	return led_white;
 #endif

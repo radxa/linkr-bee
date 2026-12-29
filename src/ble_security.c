@@ -5,6 +5,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/atomic.h>
 #include "ble_security.h"
 #include "linkr_status_led.h"
 
@@ -65,13 +66,13 @@ static bool pairing_press_seen;
 #if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_PAIRING_GPIO_AUTH) && \
 	IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_RGB_STATUS_LED)
 #define PAIRING_LED_POLL_MS 250
-static bool pairing_led_done;
+static atomic_t pairing_led_done;
 static void pairing_led_poll(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(pairing_led_work, pairing_led_poll);
 
 static void pairing_led_notify(void)
 {
-	pairing_led_done = false;
+	atomic_clear(&pairing_led_done);
 	(void)k_work_reschedule(&pairing_led_work, K_NO_WAIT);
 }
 
@@ -80,7 +81,7 @@ static void pairing_led_stop(void)
 	/* Do not touch the pixel from the Bluetooth thread: let the work item
 	 * see the flag and clear it, so it cannot be re-armed by a poll that was
 	 * already running with the old value. */
-	pairing_led_done = true;
+	atomic_set(&pairing_led_done, 1);
 	(void)k_work_reschedule(&pairing_led_work, K_NO_WAIT);
 }
 #else
@@ -150,17 +151,12 @@ static void pairing_led_poll(struct k_work *work)
 	bool open;
 
 	ARG_UNUSED(work);
-	if (pairing_led_done) {
-		/* Paired already, or no invitation pending: clear the animation
-		 * and go back to the connection state without rescheduling. */
-		linkr_status_led_pairing(false);
-		return;
-	}
-	open = pairing_gpio_authorizes();
+	/* Pairing may complete on the Bluetooth thread during the GPIO read. */
+	open = pairing_gpio_authorizes() && !atomic_get(&pairing_led_done);
 	linkr_status_led_pairing(open);
 	if (open) {
-		(void)k_work_reschedule(&pairing_led_work,
-					K_MSEC(PAIRING_LED_POLL_MS));
+		/* Do not postpone an immediate stop or press queued during this poll. */
+		(void)k_work_schedule(&pairing_led_work, K_MSEC(PAIRING_LED_POLL_MS));
 	}
 }
 #endif

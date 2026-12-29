@@ -246,7 +246,7 @@ ESP32-C5 DevKitC 上，SBC（`radxa-cubie-a5e`）登录后只要输出稍微多�
 最终因 ROM 保留区约束回到 1024。下文的双客户端 / SRAM 测量同样属于实验配置，
 不是最终镜像的容量或稳定性保证。
 
-`WS_BRIDGE_MAX_CLIENTS` 停在 1，原因是第二个客户端根本连不上，不是稳定性问题：
+当时的 C5 实验镜像最终保留 `WS_BRIDGE_MAX_CLIENTS=1`，第二个客户端连接失败的原因未确定。
 历史记录声称配成 2 的镜像连续跑了 25 分钟，但所列 uptime
 `1473624 → 1503959 ms` 只覆盖约 30 秒，不能单独证明整个 25 分钟窗口。该片段内
 `Booting Zephyr`／`Reset cause` 计数为 0；记录中的单客户端连接、串行重连 ×3、
@@ -255,11 +255,14 @@ ESP32-C5 DevKitC 上，SBC（`radxa-cubie-a5e`）登录后只要输出稍微多�
 
 即使配成 2，第二个 `ws://` 连接也**在 TCP 层就被拒**（客户端 `ConnectionRefused`，
 固件里连 `linkr_ws_setup()` 都没进，没有 `[1] WS client connected`，也没有
-`Rejecting WS client; all %d slots busy`）。Zephyr 的
-`subsys/net/lib/http/http_server_core.c:653` 在 `service->data->num_clients >=
-concurrent` 时把监听 socket 的 `events` 置 0，等于停止 accept；`@s off` + `@s on`
-也救不回来（该路径只在服务首次初始化时把 `num_clients` 清零）。把
-`NET_MAX_CONTEXTS` 提到 8、`NET_MAX_CONN` 提到 6 均无效，排除 socket 耗尽。
+`Rejecting WS client; all %d slots busy`）。当时把 `NET_MAX_CONTEXTS` 提到 8、
+`NET_MAX_CONN` 提到 6 也没有解决问题。
+
+**Zephyr 4.5 复核**。HTTP 并发槽满时监听器会暂停接收，但升级成功后
+`http_server_ws.c` 会调用 `http_server_release_client()`，由 `http_server_core.c`
+减少 HTTP 客户端计数并恢复监听器的 `POLLIN`。已升级的 WebSocket 不再占用该槽。
+历史记录不足以证明首次升级会永久停用监听器。X1.0 和 S3 默认支持两个 WS 客户端，
+C5 受内部 SRAM 预算限制仍为一个。这些配置的 `CONFIG_ZVFS_POLL_MAX=5`，并发握手的预算见[开发文档](DEVELOPMENT.zh-CN.md)。
 
 想开 `CONFIG_NET_LOG` + `NET_HTTP_SERVER_LOG_LEVEL_DBG` 抓 accept 细节时，SRAM 走到
 98.92%，固件**卡在启动**：串口停在 `net80211 rom version`，进不到

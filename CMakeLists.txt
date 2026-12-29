@@ -10,11 +10,8 @@ list(APPEND EXTRA_ZEPHYR_MODULES "${CMAKE_CURRENT_SOURCE_DIR}/cmake/esp_simplebo
 find_package(Zephyr REQUIRED HINTS $ENV{ZEPHYR_BASE})
 project(linkr_ble_bridge)
 
-# External BSS must be excluded from the runtime PSRAM heap on every target
-# that migrates data into .ext_ram.bss (src/ext_ram.h), including builds that
-# select a custom HAL through ZEPHYR_MODULES. Without the subtraction the
-# shared heap is registered over the first migrated buffer and sys_heap_init()
-# overwrites it at boot.
+# Keep the HAL usable range clear of external BSS, including when using a
+# custom HAL. Zephyr 4.5 registers the linker-defined heap within this range.
 if(CONFIG_ESP_SPIRAM AND
    (CONFIG_SOC_SERIES_ESP32C5 OR CONFIG_SOC_SERIES_ESP32S3) AND
    NOT CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY)

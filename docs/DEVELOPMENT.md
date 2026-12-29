@@ -138,7 +138,8 @@ reset leaves the target's serial input quiet.
 
 The V1.4 schematic identifies U1 as an XL-5050RGBC-WS2812B, a 24-bit GRB
 pixel on GPIO48. Check the RGB solder link if the pixel stays dark.
-The pixel mirrors the bridge state at 30% brightness: idle white, a bare
+The S3 enables `CONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS` at 30% brightness.
+The pixel shows idle white, a bare
 WiFi association amber, a BLE client blue, a LAN WebSocket client green and
 an AI session cyan (AI > LAN > BLE > WiFi > idle); `@l` shows a five-second
 preview. When the pairing GPIO check is enabled, the same pixel breathes blue
@@ -755,19 +756,24 @@ All commands support short form (fits 20-byte BLE write before MTU exchange) and
 | `@k?` | `@linkr stacks?` | Report each thread's stack high-water mark as used/size bytes (opt-in build option) |
 | `@h` | `@linkr help` | List available commands |
 
-On targets with PSRAM, the `sys` frame carries `ext_ram=<state>`: `ok` means
-the boot check found the shared heap inside the mapped region, while
-`overlap`, `overflow` and `unavailable` name the failure and `unchecked` means
-the check did not run. Targets without PSRAM omit the field.
+On PSRAM targets, `ext_ram=ok` in the `sys` frame means the linker heap window
+starts after external BSS and fits inside the usable HAL mapping. Zephyr 4.5
+registers this window before `main()`, so the check reports placement after
+initialization. It cannot prevent a boot failure. Errors are `overlap`,
+`overflow`, `unavailable` or `unchecked`. Other targets omit this field.
 
-`@k?` answers with one `@stack <name> <used>/<size>` frame per live thread.
-The kernel counts the bytes at the bottom of the stack that still hold the
-0xaa fill pattern, so `used` is that thread's high-water mark since it was
-created. Spaces in thread names become `_` so the frame stays a token list.
-One management response is limited to 512 bytes, so a full page ends with
-`@stack more=<index>` (`@stack done` when the list is complete); `@k? <index>`
-continues from that index. The numbers only mean something after the firmware
-has run: a fresh boot reports idle threads at their entry point.
+`@k?` takes a snapshot of up to 64 live threads. Each
+`@stack <name> <used>/<size>` line reports peak stack use since thread creation
+in bytes, based on the untouched 0xaa fill. Spaces and equals signs in names
+become underscores. Measure after running a representative workload.
+
+A 512-byte management reply ends with `@stack done` or `@stack more=<cursor>`.
+Send `@k? <cursor>` on the same BLE connection using the decimal value exactly
+as returned. A new query without a cursor replaces that connection's snapshot.
+Restart with `@k?` after `ERR stacks cursor`. A failed measurement or more than
+64 threads returns `ERR stacks capture=<errno>` instead of a partial list.
+Storage costs about 2 KiB per BLE slot in PSRAM on N16R8, or internal RAM
+if enabled on a board without PSRAM.
 
 The command is a build option, `CONFIG_LINKR_BLE_BRIDGE_STACK_DIAGNOSTICS`,
 off by default. A high-water mark is only readable when every stack was filled
