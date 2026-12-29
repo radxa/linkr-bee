@@ -567,8 +567,8 @@
         <section id="boardLedCard" class="card board-card" data-settings-page="board" data-i18n-aria="boardLedAria" aria-label="Status LED">
           <div class="card-title"><span class="dot"></span><span data-i18n="boardLed">Status LED</span></div>
           <p id="boardIoBanner" class="board-banner" role="status" hidden></p>
-          <p id="boardIoHint" class="field-hint" data-i18n="boardIoHint">Available on the Linkr Bee X1.0. Commands use the encrypted management channel, not the target UART.</p>
-          <p class="field-hint" data-i18n="boardLedHint">With automatic-status firmware: blue for Bluetooth, white for WiFi, cyan for AI. UART traffic blinks. Manual colours preview for 5 seconds; AI takes priority.</p>
+          <p id="boardIoHint" class="field-hint" data-i18n="boardIoHint">LED commands use the encrypted management channel and never reach the target UART.</p>
+          <p class="field-hint" data-i18n="boardLedHint">Bee X1.0 shows white for WiFi and blue for Bluetooth. S3 shows green for LAN, blue for Bluetooth and amber for WiFi standby. AI takes priority in cyan. UART traffic blinks the LED. Manual previews last 5 seconds.</p>
           <div id="boardLedSwatches" class="board-swatches" role="group" data-i18n-aria="boardLedColors" aria-label="Status LED colours"></div>
           <div class="field-row board-color-row">
             <input id="boardLedColor" type="color" value="#001830" data-i18n-aria="boardLedCustom" aria-label="Custom colour">

@@ -2335,14 +2335,15 @@ button,
 /* LED colour chips: a current-state ring instead of a heavier border. */
 .board-swatches {
   display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
+  grid-template-columns: repeat(4, 36px);
+  justify-content: space-between;
+  max-width: 320px;
   gap: 8px;
   padding: 2px 0;
 }
 
 .board-swatch {
   width: 100%;
-  min-width: 28px;
   aspect-ratio: 1;
   padding: 0;
   border-radius: 50%;
@@ -2399,6 +2400,12 @@ button,
   gap: 8px;
 }
 
+.board-color-row .btn {
+  flex: 1 0 auto;
+  min-width: 44px;
+  padding-inline: 8px;
+}
+
 .board-color-row input[type="color"] {
   width: 40px;
   height: 36px;
@@ -2407,6 +2414,17 @@ button,
   border-radius: 10px;
   background: var(--input-bg);
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .board-swatches {
+    grid-template-columns: repeat(4, 44px);
+  }
+
+  .board-color-row input[type="color"] {
+    width: 44px;
+    height: 44px;
+  }
 }
 
 .board-ir-form {
