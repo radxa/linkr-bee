@@ -26,7 +26,10 @@ class StatusLedTests(unittest.TestCase):
             "-Wall", "-Wextra", "-Werror", "-I", str(directory),
             str(ROOT / "tests/status_led_harness.c"), "-o", str(cls.binary),
         ]
-        subprocess.run(compile_command, check=True)
+        subprocess.run(compile_command + ["-DCONFIG_LINKR_BLE_BRIDGE_RGB_LAN_STATUS"],
+                       check=True)
+        cls.x1_binary = directory / "status-led-x1-tests"
+        subprocess.run(compile_command[:-1] + [str(cls.x1_binary)], check=True)
         cls.manual_binary = directory / "status-led-manual-tests"
         subprocess.run(
             compile_command[:-1] + [str(cls.manual_binary),
@@ -51,8 +54,18 @@ class StatusLedTests(unittest.TestCase):
     def test_new_activity_before_expiry_work_keeps_blinking(self):
         self.check_scenario(4)
 
-    def test_ai_wifi_ble_priority_and_disconnect(self):
+    def test_ai_lan_ble_wifi_priority_and_disconnect(self):
         self.check_scenario(5)
+        self.check_scenario(14)
+
+    def test_lan_client_count_only_tracks_authenticated_clients(self):
+        self.check_scenario(15)
+
+    def test_pairing_invitation_breathes_below_lan_above_ble(self):
+        self.check_scenario(16)
+
+    def test_x1_wifi_white_over_ble_and_ai_over_wifi(self):
+        subprocess.run([str(self.x1_binary), "17"], check=True, timeout=5)
 
     def test_lost_ai_heartbeat_expires(self):
         self.check_scenario(6)

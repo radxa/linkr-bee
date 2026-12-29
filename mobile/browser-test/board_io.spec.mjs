@@ -203,6 +203,14 @@ test("LED swatches and a custom colour send @l commands", async ({ page }) => {
   } });
   await openBoardPage(page);
 
+  const targets = page.locator("#boardLedCard .board-swatch, #boardLedColor");
+  await expect(targets).toHaveCount(9);
+  const sizes = await targets.evaluateAll((items) => items.map((item) => {
+    const { width, height } = item.getBoundingClientRect();
+    return Math.min(width, height);
+  }));
+  expect(Math.min(...sizes)).toBeGreaterThanOrEqual(44);
+
   await page.locator('.board-swatch[data-hex="ff0000"]').tap();
   await expect(page.locator("#boardLedStatus")).toContainText("FF0000");
   expect(await page.evaluate(() => window.boardCommands)).toContain("@l=255,0,0");

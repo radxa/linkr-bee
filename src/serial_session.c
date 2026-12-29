@@ -138,6 +138,14 @@ void linkr_session_end(void)
 	k_mutex_unlock(&session_lock);
 }
 
+uint32_t linkr_session_id(const void *peer)
+{
+	k_mutex_lock(&session_lock, K_FOREVER);
+	uint32_t result = peer_id(peer);
+	k_mutex_unlock(&session_lock);
+	return result;
+}
+
 uint32_t linkr_session_epoch(const void *peer)
 {
 	k_mutex_lock(&session_lock, K_FOREVER);
