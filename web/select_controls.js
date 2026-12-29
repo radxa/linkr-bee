@@ -60,7 +60,7 @@ export function installSelectControls(root = document) {
       // synchronous without polling or modifying the global DOM prototype.
       this.properties = [];
       for (const name of ['value', 'selectedIndex']) {
-        if (Object.hasOwn(select, name)) continue;
+        if (Object.prototype.hasOwnProperty.call(select, name)) continue;
         const native = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, name);
         if (!native?.get || !native?.set) continue;
         Object.defineProperty(select, name, {configurable: true,
@@ -87,6 +87,7 @@ export function installSelectControls(root = document) {
       const text = chosen?.label || '';
       if (this.value.textContent !== text) this.value.textContent = text;
       this.trigger.disabled = select.matches(':disabled');
+      this.trigger.classList.toggle('is-danger', select.classList.contains('is-danger'));
       this.wrapper.hidden = select.hidden;
       const directLabel = select.getAttribute('aria-label');
       let labelledBy = select.getAttribute('aria-labelledby');

@@ -6,6 +6,24 @@
     <title>Linkr Bee Terminal</title>
     <meta name="theme-color" id="themeColorMeta" content="#05080D" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("linkr-theme");
+          const theme =
+            saved === "light" || saved === "dark"
+              ? saved
+              : window.matchMedia?.("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark";
+          document.documentElement.dataset.theme = theme;
+          const meta = document.getElementById("themeColorMeta");
+          if (meta) meta.setAttribute("content", theme === "light" ? "#f6f7f9" : "#05080D");
+        } catch {
+          // Storage can be unavailable in an embedded webview; keep the default.
+        }
+      })();
+    </script>
     <link rel="stylesheet" href="./vendor/xterm/xterm.css" />
     <link rel="stylesheet" href="./style.css?v=20261030-full-labels" />
     <link rel="stylesheet" href="./window.css?v=20261026-safearea3" />
@@ -228,13 +246,13 @@
           </div>
         </div>
 
-        <nav class="settings-tabs" aria-label="Settings sections">
-          <button class="settings-tab active" type="button" data-settings-target="connection" data-i18n="settingsConnection" aria-selected="true">Connect</button>
-          <button class="settings-tab" type="button" data-settings-target="terminal" data-i18n="settingsTerminal" aria-selected="false">Serial</button>
-          <button class="settings-tab" type="button" data-settings-target="network" data-i18n="settingsNetwork" aria-selected="false">Network</button>
-          <button class="settings-tab" type="button" data-settings-target="board" data-i18n="settingsBoard" aria-selected="false">Board</button>
-          <button class="settings-tab" type="button" data-settings-target="ai" aria-selected="false" hidden>AI</button>
-          <button class="settings-tab" type="button" data-settings-target="about" data-i18n="aboutNav" aria-selected="false">About</button>
+        <nav class="settings-tabs" role="tablist" aria-label="Settings sections">
+          <button class="settings-tab active" role="tab" type="button" data-settings-target="connection" data-i18n="settingsConnection" aria-selected="true">Connect</button>
+          <button class="settings-tab" role="tab" type="button" data-settings-target="terminal" data-i18n="settingsTerminal" aria-selected="false">Serial</button>
+          <button class="settings-tab" role="tab" type="button" data-settings-target="network" data-i18n="settingsNetwork" aria-selected="false">Network</button>
+          <button class="settings-tab" role="tab" type="button" data-settings-target="board" data-i18n="settingsBoard" aria-selected="false">Board</button>
+          <button class="settings-tab" role="tab" type="button" data-settings-target="ai" aria-selected="false" hidden>AI</button>
+          <button class="settings-tab" role="tab" type="button" data-settings-target="about" data-i18n="aboutNav" aria-selected="false">About</button>
         </nav>
 
         <section class="card" data-i18n-aria="connectionControls" aria-label="Connection controls" data-settings-page="connection">
@@ -330,15 +348,15 @@
         <section id="bleNameCard" class="card" data-i18n-aria="bleNameAria" aria-label="BLE device name" data-settings-page="connection">
           <div class="card-title"><span class="dot"></span><span data-i18n="bleNameTitle">BLE device name</span></div>
           <p class="field-hint" data-i18n="bleNameHint">Shown when scanning nearby devices. 1–29 UTF-8 bytes; Chinese and emoji are allowed (an emoji usually uses 4 bytes). The Device ID used for verification does not change.</p>
-          <label class="field" for="bleNameInput">
-            <span class="field-label" data-i18n="bleName">Advertised name</span>
+          <div class="field">
+            <label class="field-label" for="bleNameInput" data-i18n="bleName">Advertised name</label>
             <span class="field-row">
               <input id="bleNameInput" type="text" data-i18n-ph="placeholderBleName" placeholder="Linkr Bee 078C" spellcheck="false" autocomplete="off">
               <button id="bleNameSetButton" class="btn btn-soft" type="button" disabled="">
                 <span class="btn-label" data-i18n="set">Set</span>
               </button>
             </span>
-          </label>
+          </div>
           <p id="bleNameStatus" class="field-hint" role="status" data-i18n="bleNameUnknown">Connect over BLE to read the current name.</p>
           <div class="btn-grid compact two-actions">
             <button id="bleNameDefaultButton" class="btn btn-soft" type="button" disabled="">
@@ -384,15 +402,15 @@
             <span class="field-label" data-i18n="baudCustomRate">Custom baud rate</span>
             <input id="baudCustomInput" type="number" min="300" max="3000000" step="1" inputmode="numeric" autocomplete="off" aria-describedby="baudHint">
           </label>
-          <label class="field">
-            <span class="field-label" data-i18n="uart">UART</span>
+          <div class="field">
+            <label class="field-label" for="uartInput" data-i18n="uart">UART</label>
             <span class="field-row">
               <input id="uartInput" type="text" value="115200,8,n,1,n" spellcheck="false">
               <button id="setUartButton" class="btn btn-soft" type="button" disabled="">
                 <span class="btn-label" data-i18n="set">Set</span>
               </button>
             </span>
-          </label>
+          </div>
 
           <div id="uartModeField" class="field">
             <label class="field-label" for="uartModeSelect" data-i18n="uartMode">BLE UART mode</label>
@@ -506,8 +524,8 @@
               <input id="wifiSsidInput" type="text" list="wifiSsidList" data-i18n-ph="placeholderWifiSsid" placeholder="SSID" spellcheck="false" autocomplete="off">
               <datalist id="wifiSsidList"></datalist>
             </label>
-            <label class="field" for="wifiPasswordInput">
-              <span class="field-label" data-i18n="wifiPassword">Password</span>
+            <div class="field">
+              <label class="field-label" for="wifiPasswordInput" data-i18n="wifiPassword">Password</label>
               <span class="password-row">
                 <input id="wifiPasswordInput" type="password" data-i18n-ph="placeholderWifiPassword" placeholder="Leave blank for an open network" autocomplete="off">
                 <button id="wifiPasswordToggle" class="btn btn-soft password-toggle" type="button" data-i18n-aria="showPassword" aria-label="Show password" aria-pressed="false">
@@ -521,7 +539,7 @@
                   </svg>
                 </button>
               </span>
-            </label>
+            </div>
             <div id="wifiNetworkList" class="wifi-network-list" aria-live="polite"></div>
             <p id="wifiFeedback" class="field-hint wifi-feedback" role="status" data-i18n="wifiScanHint">Scan to select a nearby 2.4 GHz network.</p>
           </div>
@@ -647,7 +665,7 @@
             <div class="board-learn-row">
               <label class="field" for="boardLearnSlot">
                 <span class="field-label" data-i18n="boardLearnSlot">Slot</span>
-                <select id="boardLearnSlot" aria-label="Learning slot"></select>
+                <select id="boardLearnSlot" data-i18n-aria="boardLearnSlot" aria-label="Slot"></select>
               </label>
               <div class="board-learn-actions">
                 <button id="boardLearnStart" class="btn btn-soft" type="button" disabled="">
@@ -739,13 +757,13 @@
                       <input id="agentMaxTokens" type="number" min="0" max="100000" step="1" inputmode="numeric" autocomplete="off" placeholder="0" aria-describedby="agentMaxTokensHint agentSettingsStatus">
                       <span id="agentMaxTokensHint" class="field-hint" data-ai-setting="limitsHint"></span>
                       </label>
-                      <label class="field"><span class="field-label" data-ai-setting="pricing">Token prices per 1M (optional)</span>
+                      <div class="field"><span class="field-label" data-ai-setting="pricing">Token prices per 1M (optional)</span>
                       <span class="field-row pricing">
                       <input id="agentPriceInput" type="number" min="0" step="0.01" inputmode="decimal" placeholder="input" aria-label="input price per million tokens" aria-describedby="agentPricingHint agentSettingsStatus">
                       <input id="agentPriceOutput" type="number" min="0" step="0.01" inputmode="decimal" placeholder="output" aria-label="output price per million tokens" aria-describedby="agentPricingHint agentSettingsStatus">
                       </span>
                       <span id="agentPricingHint" class="field-hint" data-ai-setting="pricingHint"></span>
-                      </label>
+                      </div>
                     </div>
                   </details>
                 </fieldset>
@@ -1066,8 +1084,8 @@
         // take the notice back down.
         var deadline = Date.now() + graceMs;
         (function poll() {
-          if (terminalReady()) { notice.hidden = true; shown = false; }
-          else if (Date.now() > deadline) show();
+          if (terminalReady()) { notice.hidden = true; shown = false; return; }
+          if (Date.now() > deadline) show();
           setTimeout(poll, Date.now() > deadline ? 1000 : 200);
         })();
       })();

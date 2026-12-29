@@ -63,6 +63,9 @@ export function wifiCommand({ action = "connect", ssid, password = "" } = {}) {
   if (name.length > ACCESSORY_LIMITS.ssidMax) invalid(`ssid must be at most ${ACCESSORY_LIMITS.ssidMax} characters`);
   if (name.includes(",")) invalid("ssid must not contain a comma");
   if (/[\x00-\x1f\x7f]/.test(name)) invalid("ssid must not contain control characters");
+  if (/[\x00-\x1f\x7f]/.test(String(password))) {
+    invalid("password must not contain control characters");
+  }
   if (String(password).length > ACCESSORY_LIMITS.passwordMax) {
     invalid(`password must be at most ${ACCESSORY_LIMITS.passwordMax} characters`);
   }
@@ -282,7 +285,7 @@ export function accessoryChangeSummary(command, lang = "en") {
     return zh ? `连接 WiFi「${ssid}」（密码不显示）` : `Join WiFi "${ssid}" (password hidden)`;
   }
   if (text === "@w off") return zh ? "断开 WiFi 并清除当前配置" : "Disconnect WiFi and clear the current configuration";
-  if (text.startsWith("@d=")) return zh ? `启用日志上传到 ${text.slice(3)}` : `Enable log upload to ${text.slice(3)}`;
+  if (text.startsWith("@d=")) return zh ? `启用日志上传到 ${redactCommand(text).slice(3)}` : `Enable log upload to ${redactCommand(text).slice(3)}`;
   if (text === "@d off") return zh ? "关闭 WebDAV 日志上传" : "Disable WebDAV log upload";
   if (text.startsWith("@n=")) return zh ? `把 BLE 名称改为「${text.slice(3)}」` : `Set the BLE name to "${text.slice(3)}"`;
   if (text === "@n default") return zh ? "恢复按 MAC 生成的默认 BLE 名称" : "Restore the hardware-MAC default BLE name";

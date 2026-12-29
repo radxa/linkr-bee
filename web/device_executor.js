@@ -1,4 +1,5 @@
 import { SHELL_FUNCTION, shellIntegrationCommand, shellQuote } from "./shell_integration.js";
+import { randomUuid } from "./random_uuid.js";
 import { createInputLineTracker, requiresInputApproval, serialInputReview } from "./agent_execution_policy.js";
 import { parseDeviceProfile } from "./device_profile.js";
 import { inspectSerialConsole } from "./serial_console.js";
@@ -20,7 +21,8 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
   let modeExpiresAt = 0;
   let modeTimer = null;
   let nextId = 0;
-  const executorId = crypto.randomUUID();
+  // The manual terminal can start even if the WebView lacks Web Crypto.
+  let executorId;
   let active = null;
   const records = [];
   let profile = null;
@@ -270,7 +272,7 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
     enableShellIntegration(signal) {
       if (!readExecutionEvents) throw new Error("This client cannot read shell integration markers.");
       if (active || needsObservation()) throw new Error("Finish or stop observing the current execution before enabling shell integration.");
-      const nonce = crypto.randomUUID().replaceAll("-", "");
+      const nonce = randomUuid().replaceAll("-", "");
       return api.execute({text:shellIntegrationCommand(nonce), appendEnter:true}, signal, {userApproved:true, shellSetup:nonce});
     },
     disableShellIntegration() { shellIntegration = null; },
@@ -383,6 +385,7 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
       }
       // Hash the requested operation before wrapping it with a fresh exit token.
       // A reloaded executor can reuse serial-1; executorId prevents false matches.
+      executorId ??= randomUuid();
       const requestedInput = {text:args.text, appendEnter:args.appendEnter};
       /* Commands this app builds itself (its probes, the verification,
        * file-read and download builders, and the shell handshake) are constants,
@@ -412,7 +415,7 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
           completionToken = `LINKR_OSC_${nonce}_${sequence}`;
           if (!shellSetup) args = {text:`${SHELL_FUNCTION} ${shellQuote(args.text)}`, appendEnter:true};
         } else {
-          completionToken = `LINKR_EXIT_${crypto.randomUUID().replaceAll("-", "")}`;
+          completionToken = `LINKR_EXIT_${randomUuid().replaceAll("-", "")}`;
           args = {text:`sh -c ${shellQuote(args.text)}; printf '\\n%s:%s\\n' '${completionToken}' "$?"`, appendEnter:true};
         }
         if (args.text.length > 2048) throw new Error("Tracked command is too long after shell quoting.");

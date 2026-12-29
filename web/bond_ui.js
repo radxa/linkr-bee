@@ -139,10 +139,18 @@ export function createBondUi({ card, context, send, supported, beforeSelfDelete,
     return element;
   }
 
+  let lastRenderSignature = "";
+
   function render() {
     syncGeneration();
     if (composing) return;
     const ctx = context();
+    const signature = JSON.stringify([
+      ctx.lang, ctx.ready, ctx.control, labelSupported, namesSupported, busy, editing, draft,
+      peers.map((p) => [p.id, p.self, p.active, p.name, names.get(p.id) || ""]),
+    ]);
+    if (signature === lastRenderSignature) return;
+    lastRenderSignature = signature;
     card.querySelector('[data-bonds-title]').textContent = text('已配对设备', 'Paired devices');
     card.setAttribute('aria-label', text('已配对设备', 'Paired devices'));
     card.querySelector('[data-bonds-hint]').textContent = text('管理保存在 Bee 上的蓝牙配对记录。名称由各主机自己上报，网页只能报出浏览器与系统；也可以改名。删除后需重新配对；主机系统中的旧记录需自行忽略。', 'Manage Bluetooth pairings saved on Bee. Hosts report their own names (a browser can only report its browser and system); you can rename them too. Deleted hosts must pair again; forget their old OS pairing too.');

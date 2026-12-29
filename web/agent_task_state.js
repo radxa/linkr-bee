@@ -1,6 +1,8 @@
 /* Application-owned task evidence and resumable observations. No command text,
  * permissions or model settings belong in a checkpoint. Stored state is history,
  * never evidence for a new run. */
+import { randomUuid } from "./random_uuid.js";
+
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
 const statuses = ['pending', 'in_progress', 'completed', 'blocked'];
 const observationTools = new Set(['get_device_status', 'read_serial_log', 'search_serial_log',
@@ -55,7 +57,7 @@ export function createTaskEvidence() {
       else if (['inspect_serial_execution', 'monitor_serial_execution'].includes(tool)) kind = 'execution';
       else if (observationTools.has(tool)) kind = 'observation';
       else return null;
-      const entry = {id:`evidence-${crypto.randomUUID()}`, tool, kind, round,
+      const entry = {id:`evidence-${randomUuid()}`, tool, kind, round,
         status:accessory ? (value.settled ? value.applied === true ? 'match' : 'mismatch' : 'indeterminate') : kind === 'verification' ? value.status : kind === 'execution' ? value.executionStatus : 'observed',
         executionId:value.executionId || (kind === 'execution' ? value.id : undefined),
         subject:accessory ? `Linkr Bee: ${tool}` : value.path || value.subject || value.url || args.path || args.unit || args.process || (args.port ? String(args.port) : ''),

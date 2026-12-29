@@ -36,7 +36,7 @@
 
 .ble-guidance-open {
   flex: 0 0 auto;
-  min-height: 34px;
+  min-height: 36px;
   padding: 0 10px;
   font-size: 12px;
   white-space: nowrap;
@@ -136,9 +136,18 @@
 
 .ble-guidance-copy {
   flex: 0 0 auto;
-  min-height: 32px;
+  min-height: 36px;
   padding: 0 9px;
   font-size: 11.5px;
+}
+
+@media (pointer: coarse) {
+  .ble-guidance-open,
+  .ble-guidance-copy,
+  .ble-guidance-close {
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 
 .ble-guidance-hint {

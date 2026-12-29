@@ -32,7 +32,7 @@ export function terminalKeySequence(key, applicationCursorKeys = false, modifier
     ArrowUp: "A", ArrowDown: "B", ArrowRight: "C", ArrowLeft: "D",
     Home: "H", End: "F",
   };
-  if (Object.hasOwn(cursor, key)) {
+  if (Object.prototype.hasOwnProperty.call(cursor, key)) {
     if (modifier > 1) return `\x1b[1;${modifier}${cursor[key]}`;
     return `\x1b${applicationCursorKeys ? "O" : "["}${cursor[key]}`;
   }
@@ -40,7 +40,7 @@ export function terminalKeySequence(key, applicationCursorKeys = false, modifier
   if (key.length === 1 && "/|~\\`-".includes(key)) return applyInputModifiers(key, modifiers);
   if (key === "Tab" && modifiers.shift) return "\x1b[Z";
   const tilde = { Delete: 3, PageUp: 5, PageDown: 6 };
-  if (Object.hasOwn(tilde, key) && modifier > 1) {
+  if (Object.prototype.hasOwnProperty.call(tilde, key) && modifier > 1) {
     return `\x1b[${tilde[key]};${modifier}~`;
   }
   const sequence = {

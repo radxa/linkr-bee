@@ -91,6 +91,7 @@ body {
 
 .notice-error {
   color: var(--danger);
+  border-color: var(--danger);
   border-color: color-mix(in srgb, var(--danger) 45%, transparent);
 }
 
@@ -132,7 +133,7 @@ body {
 
 .flash-hero h2 {
   margin: 0;
-  font-size: clamp(25px, 3.4vw, 38px);
+  font-size: 18px;
   line-height: 1.15;
   letter-spacing: -0.025em;
 }
@@ -552,6 +553,9 @@ body {
 }
 
 .link-button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
   border: 0;
   background: none;
   color: var(--muted);
@@ -560,7 +564,15 @@ body {
   letter-spacing: 0.02em;
   text-transform: none;
   cursor: pointer;
-  padding: 0;
+  padding: 0 8px;
+}
+
+@media (pointer: coarse) {
+  .btn,
+  .field select,
+  .link-button {
+    min-height: 44px;
+  }
 }
 
 .link-button:hover {
@@ -701,5 +713,12 @@ body {
   .foot span {
     display: block;
     margin-top: 4px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
   }
 }
