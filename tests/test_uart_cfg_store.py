@@ -1,24 +1,61 @@
 """Host tests of the saved bridge UART line settings."""
+import os
 import pathlib
 import re
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
+
+try:
+    import kconfiglib
+except ImportError:
+    kconfiglib = None
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 
 class UartCfgStoreTests(unittest.TestCase):
-    def test_encode_decode_store_and_clear(self):
+    @unittest.skipUnless(kconfiglib, "kconfiglib is required (installed in host CI)")
+    def test_default_without_board_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"srctree": tmp}):
+            (pathlib.Path(tmp) / 'Kconfig.zephyr').write_text(
+                'config SETTINGS\n    bool "settings"\n'
+            )
+            kconf = kconfiglib.Kconfig(str(ROOT / 'Kconfig'), warn=False)
+            enabled = kconf.syms['LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG']
+            self.assertEqual(enabled.str_value, 'n')
+            kconf.syms['SETTINGS'].set_value('y')
+            self.assertEqual(enabled.str_value, 'y')
+            enabled.set_value('n')
+            self.assertEqual(enabled.str_value, 'n')
+
+    def test_codec_commands_and_boot_recovery(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp)
             text = (ROOT / 'src/uart_cfg_store.c').read_text()
             (path / 'uart_cfg_production.inc').write_text(
                 re.sub(r'^#include[^\n]*\n', '', text, flags=re.M)
             )
+            source = (ROOT / 'src/main.c').read_text()
+
+            def block(first, after):
+                start = source.index(first)
+                return source[start:source.index(after, start)]
+
+            (path / 'uart_boot.inc').write_text(
+                block('static void restore_uart_config(void)', '\n#endif')
+            )
+            (path / 'uart_parser.inc').write_text(
+                block('static char *trim_spaces(', 'static int apply_uart_config(')
+            )
+            (path / 'uart_commands.inc').write_text(
+                block('if (!strcmp(body, "uart?")', '#if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_WIFI)')
+            )
             binary = path / 'test'
             subprocess.run(
-                ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', tmp,
+                ['cc', '-std=c11', '-D_POSIX_C_SOURCE=200809L', '-Wall', '-Wextra',
+                 '-Werror', '-I', tmp,
                  str(ROOT / 'tests/uart_cfg_store_harness.c'), '-o', str(binary)],
                 check=True,
             )

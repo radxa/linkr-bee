@@ -2,12 +2,8 @@
 /*
  * Persistence for the bridge UART line settings.
  *
- * A board that swaps its target console, or a bench board whose console runs
- * at a rate the compile-time default does not match, should not be back at
- * 115200 after every power cycle. This stores the configuration a host set
- * with @u= and gives it back at boot. It is a board-level option: the
- * official products keep the compile-time default and only the WROOM
- * development board turns it on (see CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG).
+ * All boards remember the last line settings applied with @u= by default.
+ * @u default removes the record and restores the build-time settings.
  */
 #ifndef LINKR_UART_CFG_STORE_H
 #define LINKR_UART_CFG_STORE_H

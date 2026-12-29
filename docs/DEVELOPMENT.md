@@ -489,8 +489,8 @@ RGB/opto/IR Kconfig options.
 
 ## SBC UART settings
 
-The bridge applies a picocom/minicom-style UART configuration at startup.  The
-default is:
+On first boot or after a reset of the UART settings, the bridge uses these
+build-time defaults:
 
 - `115200,8,N,1,none`
 - baud rate: `CONFIG_LINKR_BLE_BRIDGE_UART_BAUD_RATE`
@@ -526,32 +526,27 @@ OK uart=115200,8,N,1,none
 ERR format: @u=115200,8,n,1,n
 ```
 
-#### Remembering the line settings across reboots
+### Remembering the line settings across reboots
 
-`CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG` stores the settings a host applied
-with `@u=` in the settings partition and restores them at boot, before any
-bridge thread drains the receive ring. It is a property of the installation,
-not of the release: the official boards keep it off and stay on the compile-time
-default, and only the WROOM development board turns it on in its board conf
-(`boards/esp32_devkitc_esp32_procpu.conf`). A bench whose console runs at
-1500000 therefore survives a power cycle instead of printing garbage until
-someone sets the rate again.
+All boards enable `CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG` by default.
+After the UART accepts `@u=`, the bridge saves all five fields under `linkr/uart`
+in the settings partition. It restores them before the bridge threads start.
+Set the option to `n` in a custom build for session-only changes.
 
-- `@u default` applies the compile-time default and deletes the saved record.
-- A factory reset erases the settings partition, so it clears this too.
-- A record that is truncated, of another version, or outside the rates `@u=`
-  accepts is ignored, and the board default is used. If the stored record
-  decodes but `uart_configure()` rejects it, the default is re-applied.
-- The Management Service runs over BLE, so a stored value can never lock a
-  host out of the board: `@u=` and `@u default` still answer.
-
+- Use `@u?` over BLE to check the active settings, even if the console is unreadable.
+- `@u default` applies the build-time defaults and deletes the saved record.
+  A factory reset also clears it.
+- A missing, malformed or unsupported record leaves the defaults in effect.
+  If the driver rejects a saved configuration, the bridge reapplies the defaults.
+- If saving fails, the new settings remain active for this session. The
+  `OK uart=` reply reports the active settings. Check the firmware log for
+  storage errors.
 
 ### On-demand UART autobaud (ESP32-WROOM)
 
-The WROOM build supports `CONFIG_LINKR_BLE_BRIDGE_UART_AUTOBAUD`, but its
-board default leaves the option off (`=n`) so a release image never rewrites
-the UART settings on its own. Enable it explicitly in the build; even then the
-detector is idle at boot and does not follow the line rate until asked:
+WROOM builds disable `CONFIG_LINKR_BLE_BRIDGE_UART_AUTOBAUD` by default.
+If enabled, the detector stays idle until requested. Detection changes the
+current rate only. Send `@u=` to save it for the next boot.
 
 ```text
 @a?          query: OK autobaud state=idle|running baud=... timeout_ms=5000
@@ -917,7 +912,7 @@ rather than leaving a dead control.
 | Short Form | Long Form | Description |
 |------------|-----------|-------------|
 | `@u?` | `@linkr uart?` | Query UART settings |
-| `@u=baud,data,parity,stop,flow` | `@linkr uart=...` | Set UART mode |
+| `@u=baud,data,parity,stop,flow` | `@linkr uart=...` | Apply and save the UART settings |
 | `@u default` | `@linkr uart default` | Back to the compile-time mode and forget the saved one |
 
 ### Autobaud Commands (ESP32-WROOM)

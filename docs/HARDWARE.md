@@ -49,7 +49,8 @@ ESP32-C5 DevKitC 差异：
 ## 4. 桥接 UART 电气
 
 - **电平**：3.3V TTL（非 RS232；需接 RS232 电平请外挂收发器）
-- 默认 `115200,8,N,1,none`
+- 出厂默认 `115200,8,N,1,none`
+- 所有板型默认启用 `CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG`。通过 `@u=` 设置的五项参数保存在板上，断电重启后自动恢复。`@u default` 或恢复出厂会清除保存值。
 - 支持波特率范围：300 ~ 3,000,000
 - 数据位 5/6/7/8，校验 None/Odd/Even，停止位 1/2，流控 None/RTS-CTS
 - 若 SBC 为 5V TTL，需加电平转换
@@ -171,11 +172,6 @@ GPIO2 是板载蓝色活动 LED，低有效，UART 收发时闪烁；`gpio-leds`
 恢复出厂使用独立的 GPIO27 跳线，会清除保存的设置与绑定；本板 GPIO0/BOOT 在
 复位时拉低会进入 ROM 下载模式，不能按 C3 的 GPIO0 恢复步骤操作。
 
-WROOM 开发板的 board conf 打开 `CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG=y`：
-`@u=` 设置过的波特率和串口格式会写进 settings 分区，重启后自动恢复，因此台架上
-1500000 的控制台不需要每次上电重新设置。`@u default` 恢复编译期默认值（115200）
-并删除保存值，恢复出厂同样会清除它。正式板保持该选项关闭。
-
 2026-10-21 实机验证（Novice-PG）：本机验证镜像通过构建目录外的
 `EXTRA_CONF_FILE` 打开 autobaud，并确认 `PAIRING_GPIO_AUTH=n`。普通刷写并保留
 NVS 后，已绑定主机无需 GPIO4 即可加密重连并读写管理服务；GPIO13 按键、GPIO27
@@ -244,7 +240,7 @@ ESP32-WROOM-32 的 dram1 仅 96KB，需要以下限制：
   12 字节帧头和最多 232 字节 payload 可在协商成功时单包传输，较小 MTU
   仍自动分片并保留 20 字节兼容路径
 - 控制命令：
-  - `@u?` / `@u=baud,data,parity,stop,flow` / `@u default`（UART；WROOM 开发板会把 `@u=` 的设置写进 settings，重启后继续生效，`@u default` 恢复编译期默认值）
+  - `@u?` / `@u=baud,data,parity,stop,flow` / `@u default`（查询、设置并保存、恢复串口默认值）
   - `@n?` / `@n=<name>` / `@n default`（查询、设置、恢复默认广播名；名称 1–29 字节 UTF-8，支持中文和 emoji）
   - `@a?` / `@a` / `@a stop`（WROOM 按需自动波特率，需 `CONFIG_LINKR_BLE_BRIDGE_UART_AUTOBAUD=y`；GPIO13 可选）
   - `@w=ssid,pass` / `@w off` / `@w?`（WiFi）

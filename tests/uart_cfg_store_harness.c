@@ -3,10 +3,11 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
-
-typedef long ssize_t;
+#include <sys/types.h>
 
 /* ---- the Zephyr shapes the production file needs ---- */
 enum uart_config_parity {
@@ -37,10 +38,10 @@ enum uart_config_flow_control {
 };
 struct uart_config {
 	uint32_t baudrate;
-	enum uart_config_parity parity;
-	enum uart_config_stop_bits stop_bits;
-	enum uart_config_data_bits data_bits;
-	enum uart_config_flow_control flow_ctrl;
+	uint8_t parity;
+	uint8_t stop_bits;
+	uint8_t data_bits;
+	uint8_t flow_ctrl;
 };
 
 #define LINKR_UART_CFG_BLOB_LEN 9u
@@ -88,6 +89,59 @@ int settings_delete(const char *name)
 /* ---- the real implementation ---- */
 #include "uart_cfg_production.inc"
 
+/* Run the firmware's command and boot paths with a simulated UART. */
+#define CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG 1
+#define LOG_WRN(...) ((void)0)
+#define LOG_ERR(...) ((void)0)
+#define k_mutex_lock(...) ((void)0)
+#define k_mutex_unlock(...) ((void)0)
+static const struct uart_config default_uart_config = {
+	.baudrate = 115200, .data_bits = UART_CFG_DATA_BITS_8,
+	.stop_bits = UART_CFG_STOP_BITS_1, .parity = UART_CFG_PARITY_NONE,
+	.flow_ctrl = UART_CFG_FLOW_CTRL_NONE,
+};
+static struct uart_config active_uart_config;
+static unsigned int apply_count;
+static bool reject_next;
+
+static int apply_uart_config(const struct uart_config *cfg)
+{
+	apply_count++;
+	if (reject_next) {
+		reject_next = false;
+		return -ENOTSUP;
+	}
+	active_uart_config = *cfg;
+	return 0;
+}
+
+#include "uart_boot.inc"
+#include "uart_parser.inc"
+
+static char reply[80];
+#define uart_status_response(conn, status) snprintf(reply, sizeof(reply), "%s", status)
+#define send_control_response(conn, ...) snprintf(reply, sizeof(reply), __VA_ARGS__)
+
+static bool uart_command(char *body)
+{
+	struct uart_config cfg;
+	int err;
+
+#include "uart_commands.inc"
+	return false;
+}
+
+static void command(const char *input, const char *expected)
+{
+	char body[80];
+
+	assert(strlen(input) < sizeof(body));
+	memcpy(body, input, strlen(input) + 1);
+	reply[0] = '\0';
+	assert(uart_command(body));
+	assert(strncmp(reply, expected, strlen(expected)) == 0);
+}
+
 static void reset_storage(void)
 {
 	memset(stored, 0, sizeof(stored));
@@ -105,8 +159,54 @@ static bool same(const struct uart_config *a, const struct uart_config *b)
 	       a->flow_ctrl == b->flow_ctrl;
 }
 
+static void test_reboot(void)
+{
+	reset_storage();
+	active_uart_config = default_uart_config;
+	command("u=1500000,7,e,2,rtscts", "OK");
+	struct uart_config saved = active_uart_config;
+	assert(saved.baudrate == 1500000 && saved.data_bits == UART_CFG_DATA_BITS_7 &&
+	       saved.parity == UART_CFG_PARITY_EVEN && saved.stop_bits == UART_CFG_STOP_BITS_2 &&
+	       saved.flow_ctrl == UART_CFG_FLOW_CTRL_RTS_CTS);
+	reject_next = true;
+	command("u=9600,8,n,1,n", "ERR uart_configure=");
+	active_uart_config = default_uart_config;
+	restore_uart_config();
+	assert(same(&active_uart_config, &saved));
+
+	delete_error = -EIO;
+	command("u default", "ERR uart_store=");
+	assert(same(&active_uart_config, &saved));
+	delete_error = 0;
+	command("uart default", "OK");
+	assert(!present && same(&active_uart_config, &default_uart_config));
+
+	/* Avoid clearing early RX data on a second, identical configuration. */
+	command("u=115200,8,n,1,n", "OK");
+	apply_count = 0;
+	restore_uart_config();
+	assert(apply_count == 0);
+	command("uart=115200,8,o,1,n", "OK");
+	active_uart_config = default_uart_config;
+	restore_uart_config();
+	assert(active_uart_config.parity == UART_CFG_PARITY_ODD);
+	reject_next = true;
+	apply_count = 0;
+	restore_uart_config();
+	assert(apply_count == 2 && same(&active_uart_config, &default_uart_config));
+
+	save_error = -EIO;
+	command("u=9600,8,n,1,n", "OK");
+	assert(active_uart_config.baudrate == 9600);
+	active_uart_config = default_uart_config;
+	restore_uart_config();
+	assert(active_uart_config.baudrate == 115200 &&
+	       active_uart_config.parity == UART_CFG_PARITY_ODD);
+}
+
 int main(void)
 {
+	test_reboot();
 	const struct uart_config swan = {
 		.baudrate = 1500000,
 		.parity = UART_CFG_PARITY_NONE,
@@ -149,6 +249,18 @@ int main(void)
 	blob[1] = UART_CFG_DATA_BITS_9; /* the parser never writes 9 data bits */
 	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
 	blob[1] = UART_CFG_DATA_BITS_8;
+
+	blob[2] = UART_CFG_PARITY_MARK;
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	blob[2] = UART_CFG_PARITY_SPACE;
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	blob[2] = UART_CFG_PARITY_NONE;
+
+	blob[3] = UART_CFG_STOP_BITS_0_5;
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	blob[3] = UART_CFG_STOP_BITS_1_5;
+	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
+	blob[3] = UART_CFG_STOP_BITS_1;
 
 	blob[4] = UART_CFG_FLOW_CTRL_RS485; /* @u= only offers none or RTS/CTS */
 	assert(!linkr_uart_cfg_decode(blob, LINKR_UART_CFG_BLOB_LEN, &out));
