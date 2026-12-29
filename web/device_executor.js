@@ -229,7 +229,10 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
           }
           if (record.download) record.download.status = record.exitCode === 0 && record.download.sha256 && Number.isFinite(record.download.bytes) ? "saved" : "failed-or-unverified";
           if (record.profileProbe && record.exitCode === 0) {
-            const data = parseDeviceProfile(record.evidence);
+            const profileText = Number.isInteger(record.logStart)
+              ? (readLog({ after: record.logStart, limit: 16000 }).text || record.evidence)
+              : record.evidence;
+            const data = parseDeviceProfile(profileText);
             if (data) profile = {...data, sessionId:record.sessionId, cursor:record.observedEnd};
           }
           record.completedAt = new Date().toISOString();
@@ -296,18 +299,22 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
     },
     getStatus() {
       const status = getStatus();
-      if (profile) {
-        const recent = readLog({after:profile.cursor,limit:4000});
-        profile.stale ||= !status.connected || status.sessionId !== profile.sessionId || Date.now()-profile.observedAt > 900000 ||
-          /(?:^|\n)(?:Linux version |U-Boot |.* login:)/.test(recent.text || '') || recent.truncated;
-        profile.cursor = recent.cursor ?? profile.cursor;
-      }
+      const now = Date.now();
+      const freshItems = [];
+      if (profile && !profile.stale) freshItems.push({ item: profile, ttl: 900000 });
       for (const capability of Object.values(toolCapabilities)) {
-        const recent = readLog({after:capability.cursor,limit:4000});
-        capability.stale ||= !status.connected || status.sessionId !== capability.sessionId ||
-          Date.now()-capability.observedAt > 300000 || recent.truncated ||
-          /(?:^|\n)(?:Linux version |U-Boot |.* login:)/.test(recent.text || '');
-        capability.cursor = recent.cursor ?? capability.cursor;
+        if (!capability.stale) freshItems.push({ item: capability, ttl: 300000 });
+      }
+      if (freshItems.length) {
+        const minCursor = Math.min(...freshItems.map(({ item }) => item.cursor));
+        const recent = readLog({ after: minCursor, limit: 4000 });
+        const rebooted = /(?:^|\n)(?:Linux version |U-Boot |.* login:)/.test(recent.text || "") || recent.truncated;
+        const nextCursor = recent.cursor;
+        for (const { item, ttl } of freshItems) {
+          item.stale ||= !status.connected || status.sessionId !== item.sessionId ||
+            now - item.observedAt > ttl || rebooted;
+          if (nextCursor !== undefined) item.cursor = nextCursor;
+        }
       }
       return { ...status, shellIntegration:shellStatus(), executionMode: mode, executionModeExpiresAt: mode === "full-auto" ? modeExpiresAt : 0,
         console: consoleState(), profile, toolCapabilities:structuredClone(toolCapabilities) };

@@ -45,7 +45,8 @@ test('the read command reports every refusal in the output and quotes the path',
 
 test('the read command clamps the page and passes busybox dd arguments', () => {
   const command = readFileCommand({ path: '/var/log/messages', offset: 1024, bytes: 512 });
-  assert.ok(command.includes("t=$(wc -c < \"$p\" | tr -d ' \\t')"), 'the size comes from wc, stripped of padding');
+  assert.ok(command.includes('t=$(wc -c < "$p" 2>/dev/null)'), 'the size comes from wc');
+  assert.ok(command.includes("tr -d ' \\t'"), 'padding is stripped separately so wc errors propagate');
   assert.ok(command.includes('n=$((t - 1024))'), 'the page is clamped to what is left of the file');
   assert.ok(command.includes('[ "$n" -gt 0 ] || n=0'), 'a page at or past EOF must read zero bytes, not fail');
   assert.ok(command.includes('[ "$n" -gt 512 ] && n=512'), 'the page is clamped to the requested count');

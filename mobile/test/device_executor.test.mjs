@@ -458,3 +458,34 @@ test("an always-ask entry is honoured by the executor in Full Auto", async () =>
   device.reject(device.getRecords()[0].id);
   await assert.rejects(pending, /rejected/);
 });
+
+test("getStatus batches readLog across cached profile and tool capabilities, and parses large profile probes", async () => {
+  const journal = new SerialJournal();
+  journal.append(new TextEncoder().encode("root@board:~# "));
+  let readLogCalls = 0;
+  const status = { connected: true, sessionId: 1, inputRevision: 0, inputPending: false };
+  const device = createDeviceExecutor({
+    getStatus: () => ({ ...status }),
+    readLog: (opts) => { readLogCalls++; return journal.read(opts); },
+    prepareInput: ({ text, appendEnter }) => text + (appendEnter ? "\r" : ""),
+    sendInput: async () => ({ inputRevision: status.inputRevision }),
+  });
+  device.setMode("full-auto");
+  const probe = await device.execute({ text: "true", appendEnter: true, trackExit: true, toolProbe: ["curl", "wget", "tar"] });
+  journal.append(new TextEncoder().encode(`\nTOOL:curl:available\nTOOL:wget:missing\nTOOL:tar:available\n${probe.completionToken}:0\nroot@board:~# `));
+  device.inspectExecution(probe.id);
+
+  const prof = await device.execute({ text: "true", appendEnter: true, trackExit: true, profileProbe: true });
+  const padding = "x".repeat(5000);
+  journal.append(new TextEncoder().encode(`\nLINKR_PROFILE_BEGIN\nLinux\nLINKR_OS\nID=debian\nLINKR_MODEL\nBigBoard\nLINKR_BOOT\nboot\nLINKR_DISK\nroot 100 20 80\nLINKR_TOOLS\nTOOL:curl\n${padding}\nLINKR_PROFILE_END\n${prof.completionToken}:0\nroot@board:~# `));
+  device.inspectExecution(prof.id);
+  assert.equal(device.getStatus().profile?.model, "BigBoard");
+
+  readLogCalls = 0;
+  const s = device.getStatus();
+  // One read for consoleState(), one batched read for profile + all 3 toolCapabilities (not 1+4).
+  assert.equal(readLogCalls, 2, `expected 2 readLog calls (console + batched cache), got ${readLogCalls}`);
+  assert.equal(s.toolCapabilities.curl.available, true);
+  assert.equal(s.toolCapabilities.wget.available, false);
+  assert.equal(s.toolCapabilities.tar.available, true);
+});

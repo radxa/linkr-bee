@@ -4341,16 +4341,24 @@ function refreshBoardLabels() {
   boardPromptStatusText(state.boardPromptBytes);
 }
 
+let boardPromptBusy = false;
+function updateBoardPromptControls(busy = boardPromptBusy) {
+  boardPromptBusy = busy;
+  for (const control of [elements.boardPromptText, elements.boardPromptLoad, elements.boardPromptSave, elements.boardPromptClear]) {
+    if (control) control.disabled = busy || !state.board.canControl;
+  }
+}
+
 function updateBoardIoControls() {
   bondUi?.render();
   state.board.canControl = state.connected && state.mode !== "ws" && state.mgmtReady;
+  updateBoardPromptControls();
   const enabled = state.board.canControl;
   const actions = [
     elements.boardLedApply, elements.boardLedOff, elements.boardLedQuery,
     elements.boardOptoClose, elements.boardOptoOpen, elements.boardOptoQuery,
     elements.boardOptoPulse, elements.boardIrSend, elements.boardIrQuery,
     elements.boardLearnStart, elements.boardLearnStop,
-    elements.boardPromptLoad, elements.boardPromptSave, elements.boardPromptClear,
   ];
   for (const button of actions) {
     if (button) button.disabled = !enabled;
@@ -4359,7 +4367,7 @@ function updateBoardIoControls() {
   const inputs = [
     elements.boardLedColor, elements.boardOptoPulseMs,
     elements.boardIrAddress, elements.boardIrCommand, elements.boardIrRepeats,
-    elements.boardLearnSlot, elements.boardPromptText,
+    elements.boardLearnSlot,
   ];
   for (const input of inputs) {
     if (input) input.disabled = !enabled;
@@ -8249,6 +8257,7 @@ function init() {
     section: $("agentSettings"), tab: document.querySelector('[data-settings-target="ai"]'),
     getLang: () => lang, onChange: () => agentPanel?.settingsChanged(),
     bindingAction: (action) => agentPanel.targetBinding(action),
+    onPromptBusy: updateBoardPromptControls,
     control: (command) => sendControl(command, { returnResponse: true, quiet: true }),
   });
   setSettingsPage(safeStorageGet("linkr-settings-page") || "connection");

@@ -64,6 +64,14 @@ test("the blob parses back with and without secrets", () => {
   assert.equal(secretRecord.hasSecrets, true);
   assert.throws(() => parseAiconfPayload("not json"), /valid JSON/);
   assert.throws(() => parseAiconfPayload('{"v":9}'), /unsupported version/);
+  const arrayHeaders = parseAiconfPayload(JSON.stringify({
+    v: 1,
+    endpoint: config.endpoint,
+    model: config.model,
+    provider: config.provider,
+    headers: ["x-bad", "val"],
+  }));
+  assert.deepEqual(arrayHeaders.headers, {});
 });
 
 test("status and chunk replies are parsed", () => {

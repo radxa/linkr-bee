@@ -251,8 +251,9 @@ pub const AGENT_DEFAULT_CONTEXT_WINDOW: i64 = 32768;
 pub const AGENT_DEFAULT_MAX_TOKENS: i64 = 4096;
 
 /// What the assistant costs before any conversation is sent: the system prompt
-/// plus every tool description. A window below this cannot hold a request.
-pub const AGENT_FIXED_CONTEXT_TOKENS: i64 = 8000;
+/// only (TUI is chat-only without tool schemas). A window below this cannot
+/// hold a request.
+pub const AGENT_FIXED_CONTEXT_TOKENS: i64 = 2500;
 
 /// The smallest context window that can carry the fixed part plus the output
 /// plus a little history and framing.

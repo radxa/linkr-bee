@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { AGENT_CONFIG_KEY, AGENT_DEFAULT_MAX_TOKENS, AGENT_FIXED_CONTEXT_TOKENS, AGENT_PROVIDERS, AGENT_REASONING_LEVELS, AGENT_VENDOR_CUSTOM, AGENT_VENDORS, fetchAgentModels, isContextWindowTight, isValidEndpoint, modelsRequest, modelsUrl, parseModels, loadAgentConfig, minimumUsefulContextWindow, saveAgentConfig, clearAgentConfig, endpointSecurity, isEndpointUnreachable, parseAgentHeaders, formatAgentHeaders, validateAgentConfig, vendorById, vendorForEndpoint } from "../../web/agent_config.js";
+import { AGENT_CONFIG_KEY, AGENT_DEFAULT_MAX_TOKENS, AGENT_FIXED_CONTEXT_TOKENS, AGENT_FOCUSED_FIXED_CONTEXT_TOKENS, AGENT_PROVIDERS, AGENT_REASONING_LEVELS, AGENT_VENDOR_CUSTOM, AGENT_VENDORS, fetchAgentModels, isContextWindowTight, isValidEndpoint, modelsRequest, modelsUrl, parseModels, loadAgentConfig, minimumUsefulContextWindow, saveAgentConfig, clearAgentConfig, endpointSecurity, isEndpointUnreachable, parseAgentHeaders, formatAgentHeaders, validateAgentConfig, vendorById, vendorForEndpoint } from "../../web/agent_config.js";
 
 function storage() {
   const values = new Map();
@@ -315,7 +315,7 @@ test("the model list payloads are normalised, deduplicated and chat-only", () =>
 });
 
 test("fetch failures are classified so the panel can word them differently", async () => {
-  const ok = async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: "m" }] }) });
+  const ok = async () => Response.json({ data: [{ id: "m" }] });
   assert.deepEqual(await fetchAgentModels({ endpoint: "https://a.test/v1", apiKey: "k" }, ok), ["m"]);
   const failure = (response) => async () => response;
   await assert.rejects(fetchAgentModels({ endpoint: "https://a.test/v1" }, failure({ status: 401, ok: false })),
@@ -325,7 +325,7 @@ test("fetch failures are classified so the panel can word them differently", asy
   await assert.rejects(fetchAgentModels({ endpoint: "https://a.test/v1" }, async () => { throw new TypeError("blocked"); }),
     { code: "models-network" });
   await assert.rejects(fetchAgentModels({ endpoint: "https://a.test/v1" },
-    failure({ ok: true, status: 200, json: async () => ({ data: [] }) })), { code: "models-empty" });
+    failure(Response.json({ data: [] }))), { code: "models-empty" });
 });
 
 test("an endpoint the fetch can use is http(s) without credentials, query or fragment", () => {
@@ -335,4 +335,66 @@ test("an endpoint the fetch can use is http(s) without credentials, query or fra
   assert.equal(isValidEndpoint("https://api.test/v1?key=1"), false);
   assert.equal(isValidEndpoint("ftp://api.test"), false);
   assert.equal(isValidEndpoint(""), false);
+});
+
+test("spoofed 127.evil.com host is not treated as loopback", () => {
+  const security = endpointSecurity("http://127.evil.com/v1");
+  assert.equal(security.loopback, false);
+  assert.equal(security.plaintext, true);
+  assert.equal(security.exposesKey, true);
+});
+
+test("modelsRequest omits empty Anthropic and Gemini key headers", () => {
+  const anthropic = modelsRequest({ endpoint: "https://api.anthropic.com/v1", apiKey: "", provider: "anthropic-messages" });
+  assert.equal(anthropic.headers["x-api-key"], undefined);
+  const gemini = modelsRequest({ endpoint: "https://g.test/v1beta", apiKey: "", provider: "google-generative-ai" });
+  assert.equal(gemini.headers["x-goog-api-key"], undefined);
+});
+
+test("fetchAgentModels honors caller abort signal and passes omit/no-referrer", async () => {
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(
+    fetchAgentModels(
+      { endpoint: "https://a.test/v1", apiKey: "k" },
+      async (_url, options) => {
+        assert.equal(options.credentials, "omit");
+        assert.equal(options.referrerPolicy, "no-referrer");
+        if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return Response.json({ data: [{ id: "m" }] });
+      },
+      { signal: controller.signal },
+    ),
+    /Abort|model/i,
+  );
+});
+
+test("model discovery caps actual bytes and cancels oversized chunked responses", async () => {
+  const config = { endpoint: "https://a.test/v1" };
+  const payload = new TextEncoder().encode(JSON.stringify({ data: [{ id: "m" }], extra: "模".repeat(350000) }));
+  for (const headers of [{}, { "content-length": "4096" }]) {
+    let cancelled = false;
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(payload.subarray(0, 500000));
+        controller.enqueue(payload.subarray(500000));
+      },
+      cancel() { cancelled = true; },
+    });
+    await assert.rejects(fetchAgentModels(config, async () => new Response(body, { headers })), { code: "models-empty" });
+    assert.ok(cancelled);
+  }
+  const valid = new TextEncoder().encode(JSON.stringify({ data: [{ id: "模型" }] }));
+  const body = new ReadableStream({ start(controller) {
+    for (const byte of valid) controller.enqueue(Uint8Array.of(byte));
+    controller.close();
+  } });
+  assert.deepEqual(await fetchAgentModels(config, async () => new Response(body)), ["模型"]);
+});
+
+test("focused fixed-context estimate uses the smaller focused floor", () => {
+  assert.equal(AGENT_FOCUSED_FIXED_CONTEXT_TOKENS, 6000);
+  assert.equal(minimumUsefulContextWindow(0, { fixedTokens: AGENT_FOCUSED_FIXED_CONTEXT_TOKENS }), 6000 + 4096 + 1280);
+  assert.equal(isContextWindowTight(12000, 0, { fixedTokens: AGENT_FOCUSED_FIXED_CONTEXT_TOKENS }), false);
+  assert.equal(isContextWindowTight(12000, 0), true);
 });

@@ -220,19 +220,18 @@ function evaluateLine(state, rawline, at) {
     }
     // A panic line between two banners means the target did not get far enough
     // to reboot on its own: those banners do not belong to one boot burst.
-    state.bootLoop.failed = true;
+    if (rule.kind !== "pattern") state.bootLoop.failed = true;
     // "boot" is the internal marker for banner rules; everything else is either
     // a built-in panic rule or a user pattern. At most one panic finding per
     // line: a line matching several built-in rules is reported under the first
     // (most specific) one instead of raising several notifications.
-    if (reported) continue;
+    if (rule.kind !== "pattern" && reported) continue;
     // A rule whose key is already retained returns null: it updated an existing
-    // finding instead of producing a new one.
+    // finding instead of producing a new one. Still mark `reported` for built-in
+    // panic rules so a secondary rule on the same repeated line cannot fire.
     const finding = observeRule(state, rule, lineNumber, at_, evidence);
-    if (finding) {
-      reported = true;
-      found.push(finding);
-    }
+    if (rule.kind !== "pattern") reported = true;
+    if (finding) found.push(finding);
   }
   return found;
 }

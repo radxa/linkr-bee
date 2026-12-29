@@ -33,3 +33,13 @@ export async function createSerialAgent(options) {
   runtime ??= await loadRuntime(0);
   return runtime.createSerialAgent(options);
 }
+
+export async function builtinSkillCatalog() {
+  runtime ??= await loadRuntime(0);
+  return runtime.builtinSkillCatalog();
+}
+
+export async function loadBuiltinSkill(name) {
+  runtime ??= await loadRuntime(0);
+  return runtime.loadBuiltinSkill(name);
+}

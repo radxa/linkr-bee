@@ -17,6 +17,15 @@ test("the vendored bundle matches its build manifest", () => {
   assert.equal(build.entry, "mobile/src/agent-runtime.mjs");
 });
 
+test("source and static runtime expose the same built-in skills", async () => {
+  const source = await import("../src/agent-runtime.mjs");
+  const web = await import("../../web/agent_runtime.js");
+  const catalog = await web.builtinSkillCatalog();
+  assert.ok(catalog.length > 0);
+  assert.deepEqual(catalog, await source.builtinSkillCatalog());
+  assert.deepEqual(await web.loadBuiltinSkill(catalog[0].name), await source.loadBuiltinSkill(catalog[0].name));
+});
+
 test("the bundle is browser-loadable", () => {
   const source = readFileSync(bundlePath, "utf8");
   assert.ok(source.length > 1000, "bundle is suspiciously small");

@@ -2,7 +2,7 @@ import { createCLIProxySettings } from './cliproxy_settings.js';
 import { TARGET_DIRECTORY_SETUP } from './target_binding.js';
 import { available } from "./agent_runtime.js";
 import {
-  AGENT_FIXED_CONTEXT_TOKENS,
+  AGENT_FOCUSED_FIXED_CONTEXT_TOKENS,
   AGENT_PROVIDERS,
   AGENT_VENDOR_CUSTOM,
   AGENT_VENDORS,
@@ -20,7 +20,7 @@ import {
   saveAgentConfig,
   validateAgentConfig,
 } from "./agent_config.js";
-import { loadPricing, savePricing } from "./agent_usage.js";
+import { loadPricing, parsePricing, savePricing } from "./agent_usage.js";
 import {
   AICONF_BEGIN_COMMAND,
   AICONF_CLEAR_COMMAND,
@@ -131,7 +131,7 @@ const labels = {
   busy: ["Agent 正在运行，请先返回对话并停止，再修改配置。", "Agent is running. Return to the conversation and stop it before editing configuration."],
 };
 
-export function createAgentSettings({ section, tab, getLang, onChange, bindingAction, control = null }) {
+export function createAgentSettings({ section, tab, getLang, onChange, bindingAction, control = null, onPromptBusy }) {
   if (!available) return null;
   section.hidden = tab.hidden = false;
   section.closest(".controls").classList.add("has-agent-settings");
@@ -167,10 +167,10 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     // what the assistant costs by itself fails on every question, so it must not
     // be reported only while the form happens to be dirty.
     const exposed = endpointSecurity(config?.endpoint).exposesKey;
-    const tight = isContextWindowTight(config?.contextWindow, config?.maxTokens)
+    const tight = isContextWindowTight(config?.contextWindow, config?.maxTokens, { fixedTokens: AGENT_FOCUSED_FIXED_CONTEXT_TOKENS })
       ? text("contextWindowTight")
-        .replace("{fixed}", String(AGENT_FIXED_CONTEXT_TOKENS))
-        .replace("{min}", String(minimumUsefulContextWindow(config?.maxTokens)))
+        .replace("{fixed}", String(AGENT_FOCUSED_FIXED_CONTEXT_TOKENS))
+        .replace("{min}", String(minimumUsefulContextWindow(config?.maxTokens, { fixedTokens: AGENT_FOCUSED_FIXED_CONTEXT_TOKENS })))
       : "";
     const el = $("agentSettingsStatus");
     el.textContent = [
@@ -190,9 +190,23 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     el.textContent = message;
     el.classList.toggle("field-error", failed);
   }
-  let fetchingModels = false;
+  let fetchController = null;
+  function finishModelFetch(controller) {
+    if (fetchController !== controller) return;
+    fetchController = null;
+    importer.setBusy(busy);
+    $("agentModelFetch").disabled = false;
+  }
+  function cancelModelFetch() {
+    if (fetchController) {
+      fetchController.abort();
+      finishModelFetch(fetchController);
+    }
+    $("agentModelOptions").textContent = "";
+    showModelStatus("");
+  }
   async function fetchModels() {
-    if (busy || importing || fetchingModels) return;
+    if (busy || importing || fetchController) return;
     if (!isValidEndpoint(inputs.endpoint.value)) {
       inputs.endpoint.setAttribute("aria-invalid", "true");
       showModelStatus("fetchEndpoint", {}, true);
@@ -207,7 +221,8 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
       focusField(headersInput);
       return;
     }
-    fetchingModels = true;
+    const controller = new AbortController();
+    fetchController = controller;
     importer.setBusy(true);
     const button = $("agentModelFetch");
     button.disabled = true;
@@ -218,7 +233,8 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
         apiKey: inputs.apiKey.value,
         headers: requestHeaders,
         provider: inputs.provider.value || AGENT_PROVIDERS[0].id,
-      });
+      }, undefined, { signal: controller.signal });
+      if (fetchController !== controller) return;
       const list = $("agentModelOptions");
       list.textContent = "";
       for (const model of models) {
@@ -230,14 +246,13 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
       // Choosing is the point: put the caret where the list opens.
       if (!inputs.model.value.trim()) inputs.model.focus();
     } catch (error) {
+      if (fetchController !== controller || controller.signal.aborted) return;
       if (error?.code === "models-unauthorized") showModelStatus("fetchUnauthorized", {}, true);
       else if (error?.code === "models-http") showModelStatus("fetchHttp", { status: error.status ?? "?" }, true);
       else if (error?.code === "models-empty") showModelStatus("fetchEmpty", {}, true);
       else showModelStatus("fetchNetwork", {}, true);
     } finally {
-      fetchingModels = false;
-      importer.setBusy(busy);
-      button.disabled = false;
+      finishModelFetch(controller);
     }
   }
   /* The provider and reasoning selects are driven by the shared option lists, so
@@ -315,6 +330,10 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     cancelAutosave();
     autosaveTimer = setTimeout(autosave, 200);
   }
+  const configChanged = (prev, next) => !prev ||
+    Object.keys(inputs).some((name) => name !== "vendor" && prev[name] !== next[name]) ||
+    JSON.stringify(prev.headers || {}) !== JSON.stringify(next.headers || {});
+
   function autosave() {
     autosaveTimer = null;
     if (busy || importing) return;
@@ -341,7 +360,7 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     }
     fill();
     showStatus("saved");
-    if (!previous || Object.keys(inputs).some((name) => previous[name] !== config[name])) onChange?.();
+    if (configChanged(previous, config)) onChange?.();
   }
 
   $("agentSettingsForm").addEventListener("submit", (event) => {
@@ -374,29 +393,35 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
       inputs.endpoint.focus();
       return;
     }
-    try { config = saveAgentConfig(localStorage, draft); } catch {
-      showStatus("saveError", true);
-      return;
-    }
-    /* Prices are display-only, so they are stored apart from the model
-     * configuration: editing them must not restart the conversation. */
-    try { savePricing(localStorage, { input: priceInputs.input.value, output: priceInputs.output.value }); }
+    /* Prices are display-only: validate them before committing the model config
+     * so an invalid price never leaves a half-saved form, while storage errors
+     * are still reported as saveError. */
+    let pricingDraft;
+    try { pricingDraft = parsePricing({ input: priceInputs.input.value, output: priceInputs.output.value }); }
     catch {
       priceInputs.input.setAttribute("aria-invalid", "true");
       showStatus("pricingError", true);
       focusField(priceInputs.input);
       return;
     }
+    try {
+      config = saveAgentConfig(localStorage, draft);
+      savePricing(localStorage, pricingDraft);
+    } catch {
+      showStatus("saveError", true);
+      return;
+    }
     fill();
     showStatus("saved");
     // Re-saving the same normalized settings must not silently reset the visible
-    // diagnostic conversation. A changed provider, model or key starts fresh.
-    if (!previous || Object.keys(inputs).some((name) => previous[name] !== config[name])) onChange?.();
+    // diagnostic conversation. A changed provider, model, key or headers starts fresh.
+    if (configChanged(previous, config)) onChange?.();
   });
   $("agentSettingsClear").addEventListener("click", () => {
     if (busy || importing) return;
     cancelAutosave();
     try { clearAgentConfig(localStorage); } catch { showStatus("clearError", true); return; }
+    cancelModelFetch();
     config = null;
     fill();
     resetErrors();
@@ -437,7 +462,14 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
   for (const [name, input] of Object.entries(inputs)) input.addEventListener("input", () => {
     resetErrors();
     // A list fetched for a previous address or key is no longer evidence.
-    if (["vendor", "endpoint", "apiKey", "provider"].includes(name)) showModelStatus("");
+    if (["vendor", "endpoint", "apiKey", "provider"].includes(name)) {
+      cancelModelFetch();
+    }
+    showStatus("dirty");
+  });
+  headersInput.addEventListener("input", () => {
+    cancelModelFetch();
+    resetErrors();
     showStatus("dirty");
   });
   for (const [id, action] of [["targetVerify","verify"],["targetBind","bind"],["targetUnbind","clear"],["targetRegenerate","regenerate"]]) {
@@ -544,20 +576,18 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
         if (chunk.done) break;
       }
       const record = parseAiconfPayload(assembleAiconf(chunks, total));
-      validateAgentConfig(record);
-      inputs.endpoint.value = record.endpoint;
-      inputs.model.value = record.model;
-      inputs.provider.value = record.provider;
-      inputs.reasoning.value = record.reasoning;
-      inputs.contextWindow.value = record.contextWindow ? String(record.contextWindow) : "";
-      inputs.maxTokens.value = record.maxTokens ? String(record.maxTokens) : "";
-      inputs.vendor.value = vendorForEndpoint(record.endpoint);
-      headersInput.value = formatAgentHeaders(record.headers);
-      inputs.apiKey.value = record.apiKey;
+      const validated = validateAgentConfig(record);
+      if (endpointSecurity(validated.endpoint).exposesKey && validated.apiKey && !window.confirm(text("plaintextKeyConfirm"))) {
+        setBoardStatus("plaintextKeyBlocked", {}, "error");
+        return;
+      }
+      const previous = config;
+      config = saveAgentConfig(localStorage, validated);
+      cancelModelFetch();
+      fill();
       resetErrors();
-      showModelStatus("");
       setBoardStatus("boardConfigLoaded");
-      scheduleAutosave();
+      if (configChanged(previous, config)) onChange?.();
     } catch (error) {
       setBoardStatus("boardConfigError", { message: error?.message || error }, "error");
     } finally {
@@ -593,6 +623,7 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     $("agentBoardConfigSave").disabled = busy || importing || boardBusy;
     $("agentBoardConfigLoad").disabled = busy || importing || boardBusy;
     $("agentBoardConfigClear").disabled = busy || importing || boardBusy;
+    onPromptBusy?.(busy || importing);
   }
   const importer = createCLIProxySettings({ section, getLang,
     onPending(value) { importing = value; updateConfigControls(); },
@@ -600,7 +631,8 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
       const previous = config;
       const saved = saveAgentConfig(localStorage, draft);
       config = saved;
-      fill(); resetErrors(); showModelStatus(""); showStatus("saved");
+      cancelModelFetch();
+      fill(); resetErrors(); showStatus("saved");
       if (JSON.stringify(previous) !== JSON.stringify(saved)) onChange?.();
     },
   });
@@ -620,7 +652,7 @@ export function createAgentSettings({ section, tab, getLang, onChange, bindingAc
     getConfig: () => config && { ...config },
     setBusy(value) {
       busy = value;
-      importer.setBusy(value || fetchingModels);
+      importer.setBusy(value || Boolean(fetchController));
       updateConfigControls();
       $("targetBindingFields").disabled = value;
       renderStatus();
