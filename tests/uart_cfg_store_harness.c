@@ -89,6 +89,33 @@ int settings_delete(const char *name)
 /* ---- the real implementation ---- */
 #include "uart_cfg_production.inc"
 
+/* settings_load() dispatches the key to the shared linkr handler before
+ * restore_uart_config() reads it directly. */
+#define SSID_MAX 32
+#define PSK_MAX 64
+#define URL_MAX 128
+#define CRED_MAX 64
+#define SETTINGS_MAGIC 0x4c4e4b52u
+#define SETTINGS_VERSION 1u
+#define CONFIG_LINKR_BLE_BRIDGE_PERSIST_CREDENTIALS 1
+#define LINKR_EXT_RAM_BSS
+#define __packed __attribute__((packed))
+typedef ssize_t (*settings_read_cb)(void *, void *, size_t);
+
+static bool settings_name_steq(const char *name, const char *key, const char **next)
+{
+	size_t len = strlen(key);
+	if (strncmp(name, key, len) || (name[len] && name[len] != '/')) {
+		return false;
+	}
+	if (next) {
+		*next = name[len] ? name + len + 1 : NULL;
+	}
+	return true;
+}
+
+#include "linkr_settings.inc"
+
 /* Run the firmware's command and boot paths with a simulated UART. */
 #define CONFIG_LINKR_BLE_BRIDGE_PERSIST_UART_CONFIG 1
 #define LOG_WRN(...) ((void)0)
@@ -171,6 +198,11 @@ static void test_reboot(void)
 	reject_next = true;
 	command("u=9600,8,n,1,n", "ERR uart_configure=");
 	active_uart_config = default_uart_config;
+	const char *key;
+	assert(settings_name_steq(UART_CFG_KEY, "linkr", &key) && key);
+	assert(linkr_settings_set(key, stored_len, NULL, NULL) == 0);
+	assert(linkr_settings_set("uart/unknown", stored_len, NULL, NULL) == -ENOENT);
+	assert(linkr_settings_set("bond/peer", 1, NULL, NULL) == 0);
 	restore_uart_config();
 	assert(same(&active_uart_config, &saved));
 

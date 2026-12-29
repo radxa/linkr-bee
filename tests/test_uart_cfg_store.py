@@ -37,12 +37,17 @@ class UartCfgStoreTests(unittest.TestCase):
             (path / 'uart_cfg_production.inc').write_text(
                 re.sub(r'^#include[^\n]*\n', '', text, flags=re.M)
             )
-            source = (ROOT / 'src/main.c').read_text()
+            main = (ROOT / 'src/main.c').read_text()
 
-            def block(first, after):
+            def block(first, after, source=main):
                 start = source.index(first)
                 return source[start:source.index(after, start)]
 
+            wifi = (ROOT / 'src/wifi.c').read_text()
+            (path / 'linkr_settings.inc').write_text(
+                block('struct linkr_wifi_settings {', 'static uint64_t log_boot_id;', wifi)
+                + block('static bool string_is_terminated(', 'SETTINGS_STATIC_HANDLER_DEFINE(linkr,', wifi)
+            )
             (path / 'uart_boot.inc').write_text(
                 block('static void restore_uart_config(void)', '\n#endif')
             )

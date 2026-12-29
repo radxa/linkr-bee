@@ -510,10 +510,13 @@ static int linkr_settings_set(const char *name, size_t len,
         }
         return 0;
     }
-    /* Bond labels are stored as linkr/bond/<addr> and read on demand by
-     * bond_label.c; there is nothing to load at boot. Claim the subtree so
-     * settings_load() does not report every stored label as a failed set. */
-    if (settings_name_steq(name, "bond", NULL)) {
+    /* The UART restore path and bond labels use settings_load_one().
+     * Acknowledge these keys during settings_load() without reading them
+     * twice, including when a custom build disables UART persistence. */
+    const char *next;
+
+    if (settings_name_steq(name, "bond", NULL) ||
+        (settings_name_steq(name, "uart", &next) && !next)) {
         return 0;
     }
     return -ENOENT;
