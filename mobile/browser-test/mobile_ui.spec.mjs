@@ -136,6 +136,48 @@ test("landscape settings keep an editable field and save controls above the IME"
   await expect(page.locator("#drawerClose")).toBeVisible();
 });
 
+async function visibleFavorites(page) {
+  return page.locator(".terminal-key-scroll").evaluate(strip => {
+    const left = strip.getBoundingClientRect().left;
+    const right = left + strip.clientWidth;
+    return [...strip.querySelectorAll("[data-favorite-key]")].filter(button => {
+      const box = button.getBoundingClientRect();
+      return box.width >= 44 && box.height >= 44 && box.left >= left - 1 && box.right <= right + 1;
+    }).map(button => button.textContent.trim() || button.id).sort();
+  });
+}
+
+for (const width of [320, 338, 360, 390, 430]) {
+  test(`phone ${width} opens More with the same eight favorites fully visible`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openTerminal(page);
+    const favorites = await visibleFavorites(page);
+    expect(favorites).toHaveLength(8);
+    const toggle = page.locator("#terminalKeysToggle");
+    await toggle.tap();
+    expect(await visibleFavorites(page)).toEqual(favorites);
+    await page.locator(".terminal-navigation").scrollIntoViewIfNeeded();
+    await toggle.tap();
+    await toggle.tap();
+    expect(await visibleFavorites(page)).toEqual(favorites);
+    expect(await page.evaluate(() => window.sent)).toEqual([]);
+  });
+}
+
+test("custom navigation favorites keep one choice and send one sequence per tap", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("linkr-terminal-favorite-keys",
+    JSON.stringify(["keyboard", "Escape", "Tab", "modifier:ctrl", "paste", "Enter", "ArrowRight", "modifier:alt"])));
+  await openTerminal(page);
+  const favorites = await visibleFavorites(page);
+  expect(favorites).toContain("→");
+  await page.locator("#terminalKeysToggle").tap();
+  expect(await visibleFavorites(page)).toEqual(favorites);
+  await expect(page.locator('#terminalKeyPreferences input[value="ArrowRight"]')).toHaveCount(1);
+  await page.locator('[data-navigation-shortcut="ArrowRight"]').tap();
+  await page.locator('.terminal-navigation [data-terminal-key="ArrowRight"]').tap();
+  await expect.poll(() => page.evaluate(() => window.sent)).toEqual([[27, 91, 67], [27, 91, 67]]);
+});
+
 async function keyRects(page) {
   return page.evaluate(() => {
     const keys = ["Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];

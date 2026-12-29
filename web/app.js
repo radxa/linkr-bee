@@ -83,7 +83,7 @@ import {
 } from "./management_protocol.js";
 import { applyInputModifiers, terminalKeySequence } from "./terminal_keys.js";
 import { subscribeTerminalInput } from "./terminal_input.js";
-import { createTerminalKeyPreferences } from "./terminal_key_preferences.js";
+import { createTerminalKeyPreferences, initTerminalKeyButtons } from "./terminal_key_preferences.js?v=terminal-navigation";
 import { ByteHistory, createSerialPresentation } from "./serial_presentation.js";
 import { SerialJournal } from "./serial_journal.js";
 import { createAgentPanel } from "./agent_panel.js";
@@ -414,7 +414,7 @@ const elements = {
   controlKeyButton: $("controlKeyButton"),
   modifierButtons: document.querySelectorAll("[data-modifier]"),
   pasteTerminalButton: $("pasteTerminalButton"),
-  terminalKeyButtons: document.querySelectorAll("[data-terminal-key]"),
+  terminalKeyButtons: initTerminalKeyButtons($("terminalKeyBar")),
   uartInput: $("uartInput"),
   baudSelect: $("baudSelect"),
   baudCustomField: $("baudCustomField"),
@@ -7312,7 +7312,7 @@ function bind() {
   elements.terminalKeyButtons.forEach((button) => {
     button.addEventListener("click", () => {
       if (!state.connected) return;
-      const key = button.dataset.terminalKey;
+      const key = button.dataset.terminalKey || button.dataset.navigationShortcut;
       const modifiers = pendingModifiers();
       const data = terminalKeySequence(key, state.term?.modes.applicationCursorKeysMode, modifiers);
       resetModifiers();
