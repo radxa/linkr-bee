@@ -54,7 +54,7 @@
 .agent-awaiting-choice #agentJumpLatest { display: none; }
 .agent-queue-controls { padding: 6px 12px; background: var(--terminal); }
 .agent-queue-help { color: var(--muted); font-size: 11px; }
-.agent-queue-help > summary { cursor: pointer; min-height: 28px; }
+.agent-queue-help > summary { cursor: pointer; min-height: 36px; }
 .agent-queue-help p { padding-block: 4px; }
 .agent-queue-controls .agent-actions { gap: 6px; }
 .agent-queue-controls .agent-actions[hidden] { display: none; }
@@ -63,7 +63,12 @@
 @media (max-width: 600px) {
   .agent-messages { padding: 12px 10px; }
   .agent-form { padding: 8px; }
-  .agent-activity > summary { min-height: 44px; }
+}
+@media (pointer: coarse) {
+  .agent-activity > summary,
+  .agent-reasoning > summary,
+  .agent-history > summary,
+  .agent-queue-help > summary { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .agent-activity[data-state='running'] .agent-activity-mark { animation: none; }

@@ -25,12 +25,12 @@
  */
 
 import { validateAgentConfig } from "./agent_config.js";
+import { randomUuid } from "./random_uuid.js";
 import { createNoteStore } from "./agent_notes.js";
 import { deviceIdentity } from "./agent_tasks.js";
 import { addUsage as accumulateUsage, emptyUsage } from "./agent_usage.js";
 import { isGuardedCommand, serialInputReview } from "./agent_execution_policy.js";
 import { isAlwaysAsk } from "./command_policy.js";
-import { randomUuid } from "./random_uuid.js";
 
 /* The authority mode handed to the agent runtime for a resident task. It is not
  * one of the app's UI modes (manual/auto/full-auto): the task approval, not the

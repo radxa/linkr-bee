@@ -1,9 +1,9 @@
 import { SHELL_FUNCTION, shellIntegrationCommand, shellQuote } from "./shell_integration.js";
+import { randomUuid } from "./random_uuid.js";
 import { createInputLineTracker, requiresInputApproval, serialInputReview } from "./agent_execution_policy.js";
 import { parseDeviceProfile } from "./device_profile.js";
 import { inspectSerialConsole } from "./serial_console.js";
 import { inputFingerprint } from "./agent_task_state.js";
-import { randomUuid } from "./random_uuid.js";
 
 const cancelled = () => new Error("Operation cancelled. Do not retry automatically.");
 
@@ -21,7 +21,8 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
   let modeExpiresAt = 0;
   let modeTimer = null;
   let nextId = 0;
-  const executorId = randomUuid();
+  // The manual terminal can start even if the WebView lacks Web Crypto.
+  let executorId;
   let active = null;
   const records = [];
   let profile = null;
@@ -391,6 +392,7 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
       }
       // Hash the requested operation before wrapping it with a fresh exit token.
       // A reloaded executor can reuse serial-1; executorId prevents false matches.
+      executorId ??= randomUuid();
       const requestedInput = {text:args.text, appendEnter:args.appendEnter};
       /* Commands this app builds itself (its probes, the verification,
        * file-read and download builders, and the shell handshake) are constants,

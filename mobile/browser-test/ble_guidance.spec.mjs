@@ -56,3 +56,20 @@ test("a browser with Web Bluetooth does not show the guide", async ({ browser })
   await expect(page.locator(".ble-guidance")).toHaveCount(0);
   await context.close();
 });
+
+test("legacy copy selects the flag inside the active guidance dialog", async ({ browser }) => {
+  const { context, page } = await linuxPage(browser);
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+    document.addEventListener("copy", event => {
+      event.preventDefault();
+      window.copiedFlag = window.getSelection().toString();
+    }, { once: true });
+  });
+  await page.locator(".ble-guidance-open").click();
+  const copy = page.locator(".ble-guidance-copy").first();
+  await copy.click();
+  expect(await page.evaluate(() => window.copiedFlag)).toBe(await copy.getAttribute("data-copy"));
+  await expect(copy).toBeFocused();
+  await context.close();
+});

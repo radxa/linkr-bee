@@ -1,3 +1,5 @@
+import { randomUuid } from "./random_uuid.js";
+
 export function renderChoiceResult(container, entry, lang) {
   const zh = lang.startsWith('zh');
   const captions = zh ? {answered: '你的回答', skipped: '已跳过', cancelled: '已取消'} :
@@ -35,7 +37,7 @@ export function requestAgentChoice({container, question, options, multiple = fal
   const fieldset = document.createElement('fieldset');
   const legend = document.createElement('legend'); legend.textContent = question;
   const hint = document.createElement('p'); hint.className = 'field-hint'; hint.textContent = copy.hint;
-  const name = `agent-choice-${crypto.randomUUID()}`;
+  const name = `agent-choice-${randomUuid()}`;
   fieldset.append(legend, hint);
   const inputs = options.map((option, index) => {
     const label = document.createElement('label'); label.className = 'agent-choice-option';

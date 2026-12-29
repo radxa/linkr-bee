@@ -1,7 +1,8 @@
-import { randomUuid } from "./random_uuid.js";
 /* Application-owned task evidence and resumable observations. No command text,
  * permissions or model settings belong in a checkpoint. Stored state is history,
  * never evidence for a new run. */
+import { randomUuid } from "./random_uuid.js";
+
 const idPattern = /^[a-zA-Z0-9_-]{1,80}$/;
 const statuses = ['pending', 'in_progress', 'completed', 'blocked'];
 const observationTools = new Set(['get_device_status', 'read_serial_log', 'search_serial_log',

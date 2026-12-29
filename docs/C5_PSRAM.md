@@ -50,28 +50,13 @@ C5 上已搬进去的对象集中在五处：`main.c` 的 BLE→UART 队列与�
 
 ## 3. 共享堆与外部 BSS：应用 Kconfig 补齐默认值
 
-这是本页最容易踩错的一处，放在默认配置之前说。
+本仓库使用的 Zephyr 4.5 在 `soc/espressif/common/esp_psram.c` 中以链接器符号
+`_ext_ram_heap_start` 和 `_ext_ram_heap_end` 划定共享堆。`_ext_ram_bss_end`
+不得越过堆起点。HAL 的 `esp_psram_get_mapped_region()` 返回的是可用映射范围，
+映射起点和实际堆起点可以不同。
 
-`.ext_ram.bss` 与共享堆**在链接期是不重叠的**：链接脚本里 `_ext_ram_bss_end` 之后才是
-`_ext_ram_heap_start`。但运行时并不看这个符号 —— `esp_psram_smh_init()` 用的是
-`esp_psram_get_mapped_region()` 返回的 `regions_to_heap[].vaddr_start`，默认是**映射区
-起点**，与 `.ext_ram.bss` 的起点同一个地址。
-
-正常情况下这不成问题，因为 `esp_psram.c` 会在
-`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` 时把 bss 段长度从堆里扣掉
-（`vaddr_start += ext_section_size`）。而 `hal_espressif` 模块只给 ESP32 / S2 / S3 打开了
-这个开关，**C5 没有**：
-
-```kconfig
-config SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
-	bool
-	default y if SOC_SERIES_ESP32
-	default y if SOC_SERIES_ESP32S2
-	default y if SOC_SERIES_ESP32S3
-```
-
-于是 `sys_heap_init()` 会在启动时把它的头部写到 `.ext_ram.bss` 的第一个对象上，而且是
-双向的：堆初始化覆盖我们的缓冲，我们的缓冲清零也破坏堆元数据。
+`CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y` 让 HAL 从可用范围中扣除外部 BSS。
+HAL 默认对 ESP32、S2、S3 开启该选项，C5 需要补充默认值。
 
 本仓库在应用 `Kconfig` 中扩展同一个符号的默认值：
 
@@ -85,7 +70,13 @@ config SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY
 CMake、CI 和 `tools/verify.sh` 检查 C5 PSRAM 构建中的最终配置，缺失则停止构建。
 其它 SoC 不满足新增默认值的条件，继续使用 HAL 原有默认值。
 
-补齐后运行时堆起点正好落在 `_ext_ram_bss_end`，零重叠。
+固件在 `main()` 中核对堆与 BSS 的相对位置，并验证堆的两端都位于 HAL 可用范围内。
+可用 `@i?` 的 `ext_ram` 字段查看结果。此时共享堆已初始化，诊断不能替代链接期容量检查。
+
+### 旧版按映射起点注册共享堆的实验记录
+
+旧实现的共享堆曾从映射起点开始，导致堆头覆盖外部 BSS。下列数据只描述当时的实验，
+Zephyr 4.5 的共享堆使用前述链接器边界。
 
 > **曾试过的替代方案**：在 `.ext_ram.bss` 最前面放一个 256 B 的 padding 数组吸收
 > `sys_heap_init()` 的头部（`src/a_ext_ram_guard.c`）。它能工作，实测三条收尾路径无异常，

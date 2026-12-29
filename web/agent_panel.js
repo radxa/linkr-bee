@@ -15,6 +15,7 @@ import { buildTaskReport } from "./agent_report.js";
 import { createAgentActivity } from "./agent_activity.js";
 import { renderChoiceResult, requestAgentChoice } from "./agent_choices.js";
 import { checkpointForTask } from "./agent_task_state.js";
+import { randomUuid } from "./random_uuid.js";
 
 /* Smallest usable picker height. The list scrolls, so staying clear of the
  * composer matters more than showing every mode at once. */
@@ -81,6 +82,7 @@ const labels = {
   stopped: ["已停止。已发送的串口输入无法撤回；如需中断被控机上的程序，请在终端发送 Ctrl-C。", "Stopped. Already sent input cannot be recalled; use Ctrl-C in the terminal to interrupt the target program."],
   changed: ["设备连接已改变，助手已停止。新连接将使用独立的日志和对话。", "Connection changed; assistant stopped. A new connection uses separate logs and conversation."],
   error: ["请求失败：", "Request failed: "],
+  noSecureRandom: ["当前浏览器不支持安全随机数，无法启动助手任务。", "This browser cannot generate a secure ID for the assistant task."],
   endpointUnreachable: ["模型端点没有响应浏览器请求。确认地址可达；浏览器直连还要求端点允许当前来源（CORS），云端服务通常需要自建代理。", "The model endpoint did not answer a browser request. Check that it is reachable; a direct browser call also requires the endpoint to allow this origin (CORS), and hosted providers usually need a proxy."],
   working: ["处理中…", "Working…"], noOutput: ["暂无新的串口输出。", "No new serial output."],
   delivered: ["输入已发送，尚未确认命令执行结果。", "Input sent; command completion is not yet confirmed."],
@@ -116,6 +118,8 @@ const labels = {
   noteDelete: ["删除", "Delete"],
   exportReport: ["导出报告", "Export report"],
   remember_target_note: ["记录设备事实", "Remember a target fact"],
+  read_target_file: ["读取目标机文件", "Read target file"],
+  watch_serial_output: ["监视串口输出", "Watch serial output"],
   verify_target_file: ["校验目标机文件", "Verify a target file"],
   verify_target_service: ["校验目标机服务", "Verify a target service"],
   /* The verdict is the application's, so the panel names it in the app's own
@@ -289,6 +293,25 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
   let version = 0;
   let eventVersion = 0;
   let answer = null;
+  let streamSource = "";
+  let streamFrame = 0;
+  function flushStream() {
+    if (streamFrame) { cancelAnimationFrame(streamFrame); streamFrame = 0; }
+    if (answer && streamSource) {
+      renderAssistantMarkdown(answer, streamSource, { append: false });
+      keepBottom();
+    }
+  }
+  function scheduleStream() {
+    if (streamFrame) return;
+    streamFrame = requestAnimationFrame(() => {
+      streamFrame = 0;
+      if (answer && streamSource) {
+        renderAssistantMarkdown(answer, streamSource, { append: false });
+        keepBottom();
+      }
+    });
+  }
   let activeInputRow = null;
   const toolRows = new Map();
   const executionRows = new Map();
@@ -313,9 +336,15 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       $("agentStatus").textContent = text("fullAutoExpired");
     } });
   let observeTimer = null;
-  const taskStore = createTaskStore({ getItem: key => localStorage.getItem(key), setItem: (key,value) => localStorage.setItem(key,value) });
-  const noteStore = createNoteStore({ getItem: key => localStorage.getItem(key), setItem: (key,value) => localStorage.setItem(key,value) });
-  const policyStore = createCommandPolicyStore({ getItem: key => localStorage.getItem(key), setItem: (key,value) => localStorage.setItem(key,value) });
+  const safeGetItem = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+  const safeStorage = {
+    getItem: safeGetItem,
+    setItem: (key, value) => { try { localStorage.setItem(key, value); } catch { /* ignore blocked/full storage */ } },
+    removeItem: (key) => { try { localStorage.removeItem(key); } catch { /* ignore blocked storage */ } },
+  };
+  const taskStore = createTaskStore({ getItem: safeGetItem, setItem: (key,value) => localStorage.setItem(key,value) });
+  const noteStore = createNoteStore({ getItem: safeGetItem, setItem: (key,value) => localStorage.setItem(key,value) });
+  const policyStore = createCommandPolicyStore({ getItem: safeGetItem, setItem: (key,value) => localStorage.setItem(key,value) });
   /* The device identity must come from the raw app status: asking the executor
    * would re-enter getCommandPolicy() and recurse. */
   const currentStatus = () => ({ ...getStatus(), targetBinding: bindingState, rememberedProfile });
@@ -336,7 +365,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
   function renderUsage() {
     const el = $("agentUsage");
     if (!conversationUsage.totalTokens) { el.textContent = ""; return; }
-    const cost = estimateCost(conversationUsage, loadPricing(localStorage));
+    const cost = estimateCost(conversationUsage, loadPricing(safeStorage));
     el.textContent = [
       `${text("usageTokens")} ${formatTokens(conversationUsage.totalTokens)}`,
       `↑${formatTokens(conversationUsage.input)} ↓${formatTokens(conversationUsage.output)}`
@@ -358,14 +387,14 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     countdownTimer = setInterval(() => {
       if (!opened || !device.getStatus().executionModeExpiresAt) {
         clearInterval(countdownTimer); countdownTimer = null;
-        if (opened) refreshLang();
+        if (opened) refreshMode();
         return;
       }
-      refreshLang();
+      $("agentModeCountdown").textContent = countdownSuffix();
     }, 1000);
   }
 
-  const sessionStorage = { getItem: key => localStorage.getItem(key), setItem: (key,value) => localStorage.setItem(key,value) };
+  const sessionStorage = safeStorage;
   /* The conversation survives a reload per device. Restored content is marked
    * unverified on screen and compacted by the runtime, so the assistant still
    * has to read the device before it acts. */
@@ -803,6 +832,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       if(currentTask){currentTask.goal=(currentTask.goal+'\n'+event.item.text).slice(0,4000);persistTask();}
     }
     if (event.type === "message_end" && event.message.role === "assistant") {
+      flushStream();
       if (event.message.usage) {
         conversationUsage = addUsage(conversationUsage, event.message.usage);
         renderUsage();
@@ -822,7 +852,12 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
         displayTranscript.push({ role: "assistant", text: said, ...(process ? {kind:"activity"} : {}) }); scheduleSessionSave();
       }
     }
-    if (event.type === "message_start" && event.message.role === "assistant") { answer = null; reasoningBlocks.clear(); }
+    if (event.type === "message_start" && event.message.role === "assistant") {
+      if (streamFrame) { cancelAnimationFrame(streamFrame); streamFrame = 0; }
+      streamSource = "";
+      answer = null;
+      reasoningBlocks.clear();
+    }
     if (event.type === "message_update" && ["thinking_delta", "thinking_end"].includes(event.assistantMessageEvent.type)) {
       const update = event.assistantMessageEvent;
       const index = update.contentIndex;
@@ -833,16 +868,15 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       }
     }
     if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
-      const follow = nearBottom();
       answer ??= addMessage("assistant");
-      renderAssistantMarkdown(answer, event.assistantMessageEvent.delta, { append: true });
+      streamSource += event.assistantMessageEvent.delta;
+      scheduleStream();
       if (currentTask) { currentTask.summary = (currentTask.summary + event.assistantMessageEvent.delta).slice(-4000); scheduleTaskSave(); }
-      if (follow) messages.scrollTop = messages.scrollHeight;
     }
     if (event.type === "tool_execution_start") {
       const body = addMessage(event.toolName, text("working"));
       toolRows.set(event.toolCallId, body);
-      if (["send_serial_input", "run_shell_command", "probe_device_profile", "probe_download_tools", "download_to_target"].includes(event.toolName)) activeInputRow = body;
+      if (["send_serial_input", "run_shell_command", "probe_device_profile", "probe_tools", "probe_download_tools", "download_to_target", "read_target_file"].includes(event.toolName)) activeInputRow = body;
     }
     if (event.type === "tool_execution_end") {
       let preview = event.result?.content?.filter((part) => part.type === "text").map((part) => part.text).join("\n") || "";
@@ -889,6 +923,29 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
            * one thing on this row the model did not decide. The rest of the line
            * is what the verdict rests on, so an operator can check it without
            * opening the console. */
+          if (event.toolName === "read_target_file") preview = [
+            value.status && `status: ${value.status}`,
+            value.reason,
+            Number.isInteger(value.totalBytes) && `${value.from ?? 0}–${(value.from ?? 0) + (value.bytes ?? 0)} / ${value.totalBytes} B`,
+            value.text,
+          ].filter(Boolean).join("\n");
+          if (event.toolName === "watch_serial_output") preview = [
+            value.summary,
+            value.evidence,
+          ].filter(Boolean).join("\n");
+          if (event.toolName === "probe_tools") preview = [
+            value.available?.length && `available: ${value.available.join(", ")}`,
+            value.missing?.length && `missing: ${value.missing.join(", ")}`,
+            value.unobserved?.length && `unobserved: ${value.unobserved.join(", ")}`,
+            value.note,
+          ].filter(Boolean).join("\n");
+          if (event.toolName === "remember_target_note") preview = [value.text, value.evidence].filter(Boolean).join("\n");
+          if (event.toolName === "get_accessory_diagnostics") preview = (value.lines || []).join("\n") || text("noOutput");
+          if (event.toolName === "wifi_scan") preview = (value.networks || []).map((n) => `${n.ssid || "(hidden)"} · ${n.rssi ?? "?"} dBm`).join("\n") || text("noOutput");
+          if (["set_uart_config", "set_wifi", "set_webdav"].includes(event.toolName)) preview = [
+            value.settled ? (value.applied ? "applied" : "not applied") : "pending",
+            value.reply || value.status || value.note,
+          ].filter(Boolean).join("\n");
           if (["verify_target_file", "verify_target_service"].includes(event.toolName)) {
             const checked = value.checks || {};
             preview = [
@@ -930,7 +987,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
        * already on screen: nothing else would move the view to it. */
       keepBottom();
       toolRows.delete(event.toolCallId);
-      if (["send_serial_input", "run_shell_command", "probe_device_profile", "probe_download_tools", "download_to_target"].includes(event.toolName)) activeInputRow = null;
+      if (["send_serial_input", "run_shell_command", "probe_device_profile", "probe_tools", "probe_download_tools", "download_to_target", "read_target_file"].includes(event.toolName)) activeInputRow = null;
     }
   }
   /* The notice belongs to the device it was produced for: refreshing the panel
@@ -995,8 +1052,13 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       openSettings();
       return;
     }
+    let taskId;
+    try { taskId = randomUuid(); } catch {
+      $("agentStatus").textContent = text("noSecureRandom");
+      return;
+    }
     const restored = recovery; recovery = null;
-    currentTask = {id:crypto.randomUUID(),deviceKey:deviceIdentity(device.getStatus()),goal:question,summary:"",status:"running",executions:[],checkpoint:restored?.checkpoint};
+    currentTask = {id:taskId,deviceKey:deviceIdentity(device.getStatus()),goal:question,summary:"",status:"running",executions:[],checkpoint:restored?.checkpoint};
     persistTask();
     setBusy(true);
     $("agentQuestion").value = "";
@@ -1337,7 +1399,7 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     if (event.key === "Escape") {
       event.preventDefault();
       if (!modePicker.hidden) { event.stopPropagation(); showModePicker(false, true); }
-      else closePanel();
+      else { event.stopPropagation(); closePanel(); }
     }
   });
   document.addEventListener("focusin", () => syncLayout());
@@ -1375,8 +1437,8 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
           bindingState = null;
           return {status:"cleared",targetId:null};
         }
-        const marker = `LINKR_ID_${crypto.randomUUID().replaceAll("-", "")}`;
-        const candidate = crypto.randomUUID();
+        const marker = `LINKR_ID_${randomUuid().replaceAll("-", "")}`;
+        const candidate = randomUuid();
         const command = targetIdentityCommand(action, candidate, marker);
         if (automatic && getStatus().inputRevision !== initial.inputRevision) throw new Error("Terminal changed before identity verification.");
         const record = await device.execute({text:command,appendEnter:true,trackExit:true}, controller.signal,

@@ -83,7 +83,7 @@ import {
 } from "./management_protocol.js";
 import { applyInputModifiers, terminalKeySequence } from "./terminal_keys.js";
 import { subscribeTerminalInput } from "./terminal_input.js";
-import { createTerminalKeyPreferences } from "./terminal_key_preferences.js";
+import { createTerminalKeyPreferences, initTerminalKeyButtons } from "./terminal_key_preferences.js?v=terminal-navigation";
 import { ByteHistory, createSerialPresentation } from "./serial_presentation.js";
 import { SerialJournal } from "./serial_journal.js";
 import { createAgentPanel } from "./agent_panel.js";
@@ -205,14 +205,16 @@ const prefersSettingsDrawer = isHarmonyHost || coarsePointerMedia.matches;
  * viewport scrollbar used to show. */
 const terminalScrollbarWidth = coarsePointerMedia.matches ? 8 : 10;
 
+function terminalHostPlatform() {
+  return window.LinkrNativeBle?.platform || globalThis.Capacitor?.getPlatform?.();
+}
+
 /* Native shells shrink their own WebView when the soft keyboard opens. Keep
  * that local: a resize caused by the keyboard is a display change, not a
  * request to reflow the remote shell. Browsers still synchronize the remote
  * tty with stty, because their viewport is the actual terminal window. */
 function handlesTerminalGeometryLocally() {
-  const platform =
-    window.LinkrNativeBle?.platform ||
-    globalThis.Capacitor?.getPlatform?.();
+  const platform = terminalHostPlatform();
   return platform === "android" || platform === "ios" || isHarmonyHost;
 }
 
@@ -414,7 +416,7 @@ const elements = {
   controlKeyButton: $("controlKeyButton"),
   modifierButtons: document.querySelectorAll("[data-modifier]"),
   pasteTerminalButton: $("pasteTerminalButton"),
-  terminalKeyButtons: document.querySelectorAll("[data-terminal-key]"),
+  terminalKeyButtons: initTerminalKeyButtons($("terminalKeyBar")),
   uartInput: $("uartInput"),
   baudSelect: $("baudSelect"),
   baudCustomField: $("baudCustomField"),
@@ -537,7 +539,7 @@ const TRANSPORT_KEY = "linkr-transport";
 const UART_MODE_KEY = "linkr-uart-mode";
 const REMOTE_SIZE_KEY = "linkr-remote-size";
 const WS_HOST_KEY = "linkr-ws-host";
-const lanTokens = createLanTokenStore(localStorage);
+const lanTokens = createLanTokenStore({ getItem: safeStorageGet, setItem: safeStorageSet });
 /* LAN access handshake. The bridge announces whether a token is required, so
  * the client never has to guess; UART data always arrives as binary frames, so
  * these text frames are unambiguous. See src/ws_bridge.c. */
@@ -771,11 +773,11 @@ const I18N = {
     boardLed: "Status LED",
     boardLedAria: "Status LED",
     boardLedColors: "Status LED colours",
-    boardLedHint: "With automatic-status firmware: white when idle, blue for Bluetooth, green for WiFi, cyan for AI; WiFi wins while both are up. UART traffic blinks. Manual colours preview for 5 seconds; AI takes priority.",
+    boardLedHint: "Bee X1.0 shows white for WiFi and blue for Bluetooth. S3 shows green for LAN, blue for Bluetooth and amber for WiFi standby. AI takes priority in cyan. UART traffic blinks the LED. Manual previews last 5 seconds.",
     boardLedCustom: "Custom colour",
     boardApply: "Apply",
     refresh: "Refresh",
-    boardIoHint: "Available on the Linkr Bee X1.0. Commands use the encrypted management channel, not the target UART.",
+    boardIoHint: "LED commands use the encrypted management channel and never reach the target UART.",
     boardUnsupported: "This firmware does not expose the RGB LED, optocoupler or IR controls.",
     boardColorOff: "Off",
     boardColorRed: "Red",
@@ -1102,11 +1104,11 @@ const I18N = {
     boardLed: "状态灯",
     boardLedAria: "状态灯",
     boardLedColors: "状态灯颜色",
-    boardLedHint: "支持自动状态的新固件：空闲（无人连接）为白色，蓝牙为蓝色，WiFi 为绿色，AI 为青色；WiFi 与蓝牙同时在线时显示 WiFi。串口有数据时闪烁。手动颜色预览 5 秒，AI 状态优先。",
+    boardLedHint: "Bee X1.0 连接 WiFi 显示白色，仅连接蓝牙显示蓝色。S3 局域网客户端为绿色，蓝牙为蓝色，WiFi 待机为琥珀色。AI 接管时优先显示蓝绿色。串口有数据时闪烁，手动预览持续 5 秒。",
     boardLedCustom: "自定义颜色",
     boardApply: "应用",
     refresh: "刷新",
-    boardIoHint: "仅 Linkr Bee X1.0 支持。命令走加密的管理通道，不会写进目标串口。",
+    boardIoHint: "灯光命令通过加密的管理通道发送，不会写入目标串口。",
     boardUnsupported: "当前固件没有 RGB 灯、光耦或红外控制。",
     boardColorOff: "关闭",
     boardColorRed: "红",
@@ -1263,15 +1265,39 @@ const I18N = {
   },
 };
 
+function safeStorageGet(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeStorageSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Storage can be blocked or full inside a restricted WebView.
+  }
+}
+
+function safeStorageRemove(key) {
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Storage can be blocked inside a restricted WebView.
+  }
+}
+
 let theme =
-  localStorage.getItem(THEME_KEY) ||
+  safeStorageGet(THEME_KEY) ||
   (window.matchMedia &&
   window.matchMedia("(prefers-color-scheme: light)").matches
     ? "light"
     : "dark");
 
 let lang =
-  localStorage.getItem(LANG_KEY) ||
+  safeStorageGet(LANG_KEY) ||
   (navigator.language &&
   navigator.language.toLowerCase().startsWith("zh")
     ? "zh"
@@ -1376,13 +1402,13 @@ function updateToggleLabels() {
 
 function toggleTheme() {
   theme = theme === "dark" ? "light" : "dark";
-  localStorage.setItem(THEME_KEY, theme);
+  safeStorageSet(THEME_KEY, theme);
   applyTheme();
 }
 
 function toggleLanguage() {
   lang = lang === "zh" ? "en" : "zh";
-  localStorage.setItem(LANG_KEY, lang);
+  safeStorageSet(LANG_KEY, lang);
   applyLang();
 }
 
@@ -1593,6 +1619,7 @@ function renderRefLists() {
 
 function applyLang() {
   document.documentElement.lang = lang === "zh" ? "zh-CN" : "en";
+  document.title = t("title");
   // The drawer renders its own rows, so re-render them (and the empty state)
   // in the new language after the static labels are updated below.
   if (typeof uiLog !== "undefined" && uiLog.open) {
@@ -1978,6 +2005,11 @@ function onFullscreenChange() {
     elements.terminalCard.classList.remove("terminal-fullscreen-fallback");
     document.body.classList.remove("terminal-fullscreen-fallback");
   }
+  const toastHost = document.getElementById("toastHost");
+  const target = document.fullscreenElement || document.body;
+  if (toastHost && target && toastHost.parentElement !== target) {
+    target.append(toastHost);
+  }
   updateFullscreenButton();
   refitTerminalAfterLayoutChange();
 }
@@ -2203,7 +2235,7 @@ const uiLog = { entries: [], hasUnread: false, open: false };
 
 /** The drawer's height can be dragged/keyboarded and is remembered per browser. */
 let eventLogHeight = (() => {
-  const stored = Number(localStorage.getItem(EVENT_LOG_HEIGHT_KEY));
+  const stored = Number(safeStorageGet(EVENT_LOG_HEIGHT_KEY));
   return Number.isFinite(stored) && stored >= EVENT_LOG_MIN_HEIGHT ? stored : null;
 })();
 
@@ -2251,7 +2283,7 @@ function applyEventLogHeight(height) {
 function resetEventLogHeight() {
   const panel = elements.eventLogPanel;
   eventLogHeight = null;
-  localStorage.removeItem(EVENT_LOG_HEIGHT_KEY);
+  safeStorageRemove(EVENT_LOG_HEIGHT_KEY);
   if (!panel) return;
   panel.style.height = "";
   panel.style.maxHeight = "";
@@ -2260,7 +2292,7 @@ function resetEventLogHeight() {
 
 function rememberEventLogHeight() {
   if (eventLogHeight !== null) {
-    localStorage.setItem(EVENT_LOG_HEIGHT_KEY, String(eventLogHeight));
+    safeStorageSet(EVENT_LOG_HEIGHT_KEY, String(eventLogHeight));
   }
 }
 
@@ -2269,6 +2301,20 @@ function uiLogLevel(text) {
   if (text.startsWith("[warn]") || text.startsWith("[disconnected]")) return "warn";
   if (text === "[ready]") return "info";
   return "info";
+}
+
+function createUiLogRow(entry) {
+  const line = document.createElement("div");
+  line.className = "event-log-line";
+  line.dataset.level = entry.level;
+  const time = document.createElement("span");
+  time.className = "event-log-time";
+  time.textContent = entry.at;
+  const message = document.createElement("span");
+  message.className = "event-log-message";
+  message.textContent = entry.text;
+  line.append(time, message);
+  return line;
 }
 
 function renderUiLog() {
@@ -2284,17 +2330,7 @@ function renderUiLog() {
     return;
   }
   for (const entry of uiLog.entries) {
-    const line = document.createElement("div");
-    line.className = "event-log-line";
-    line.dataset.level = entry.level;
-    const time = document.createElement("span");
-    time.className = "event-log-time";
-    time.textContent = entry.at;
-    const message = document.createElement("span");
-    message.className = "event-log-message";
-    message.textContent = entry.text;
-    line.append(time, message);
-    list.append(line);
+    list.append(createUiLogRow(entry));
   }
   list.scrollTop = list.scrollHeight;
 }
@@ -2312,12 +2348,22 @@ function pushUiLog(text) {
   const message = String(text ?? "").trim();
   if (!message) return;
   const at = new Date().toLocaleTimeString();
-  uiLog.entries.push({ at, text: message, level: uiLogLevel(message) });
+  const entry = { at, text: message, level: uiLogLevel(message) };
+  uiLog.entries.push(entry);
   if (uiLog.entries.length > UI_LOG_LIMIT) {
     uiLog.entries.splice(0, uiLog.entries.length - UI_LOG_LIMIT);
   }
   if (uiLog.open) {
-    renderUiLog();
+    const list = elements.eventLogList;
+    if (list) {
+      const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 48;
+      list.querySelector(".event-log-empty")?.remove();
+      list.append(createUiLogRow(entry));
+      while (list.children.length > UI_LOG_LIMIT) {
+        list.firstElementChild?.remove();
+      }
+      if (nearBottom) list.scrollTop = list.scrollHeight;
+    }
   } else {
     uiLog.hasUnread = true;
     refreshEventLogDot();
@@ -3346,6 +3392,7 @@ const terminalTouch = {
   cancelled: false,
   suppressClick: false,
   suppressFocusUntil: 0,
+  blurTimers: [],
   timer: 0,
 };
 
@@ -3372,23 +3419,67 @@ function clearTerminalTouchTimer() {
   }
 }
 
+let terminalImeLock = null;
+
+function unlockTerminalIme() {
+  const lock = terminalImeLock;
+  if (!lock) return;
+  terminalImeLock = null;
+  window.clearTimeout(lock.timer);
+  const { textarea, inputMode, readOnly } = lock;
+  if (state.term?.textarea !== textarea) return;
+
+  // xterm owns readOnly during replay and disconnect. Undo only our changes.
+  if (!readOnly) textarea.readOnly = state.term.options.disableStdin;
+  if (textarea.inputMode === "none") {
+    if (inputMode === null) textarea.removeAttribute("inputmode");
+    else textarea.setAttribute("inputmode", inputMode);
+  }
+}
+
+function lockTerminalIme(ms) {
+  const textarea = state.term?.textarea;
+  if (!textarea) return;
+  unlockTerminalIme();
+  terminalImeLock = {
+    textarea,
+    inputMode: textarea.getAttribute("inputmode"),
+    readOnly: textarea.readOnly,
+    timer: window.setTimeout(unlockTerminalIme, ms),
+  };
+  textarea.readOnly = true;
+  textarea.inputMode = "none";
+}
+
+// A later scroll also suppresses focus but must preserve an already open IME.
+function clearTerminalBlurTimers() {
+  for (const timer of terminalTouch.blurTimers) window.clearTimeout(timer);
+  terminalTouch.blurTimers.length = 0;
+}
+
 function suppressTerminalFocus(ms = 600) {
+  clearTerminalBlurTimers();
   terminalTouch.suppressClick = true;
   terminalTouch.suppressFocusUntil = performance.now() + ms;
 }
 
 function releaseTerminalFocusSuppression() {
+  clearTerminalBlurTimers();
   terminalTouch.suppressClick = false;
   terminalTouch.suppressFocusUntil = 0;
+  unlockTerminalIme();
 }
 
 function terminalFocusSuppressed() {
   return performance.now() < terminalTouch.suppressFocusUntil;
 }
 
-function blurTerminalIfFocusSuppressed() {
-  if (terminalFocusSuppressed()) {
-    state.term?.blur();
+function keepTerminalBlurred() {
+  state.term?.blur();
+  for (const delay of [0, 120, 400, 800]) {
+    terminalTouch.blurTimers.push(window.setTimeout(() => {
+      if (terminalFocusSuppressed()) state.term?.blur();
+    }, delay));
   }
 }
 
@@ -3910,20 +4001,39 @@ function finishTerminalTouch(event) {
     // reopening the keyboard after a scroll or selection gesture. The next
     // touchstart releases the guard, so a deliberate tap still opens it.
     suppressTerminalFocus(1200);
-    if (blurOnEnd) {
-      state.term?.blur();
-      for (const delay of [0, 120, 400, 800]) {
-        window.setTimeout(blurTerminalIfFocusSuppressed, delay);
-      }
-    }
+    if (blurOnEnd) keepTerminalBlurred();
     event.preventDefault();
     return;
   }
   if (!wasMoved) {
+    // On a hybrid desktop, focus alone does not mean a keyboard is visible.
+    // Only the Android WebView needs an IME toggle inside the user gesture.
+    if (terminalHostPlatform() !== "android" || !coarsePointerMedia.matches) {
+      releaseTerminalFocusSuppression();
+      window.requestAnimationFrame(() => {
+        if (state.connected && !terminalFocusSuppressed()) state.term?.focus();
+      });
+      return;
+    }
+    if (softKeyboardIsVisible()) {
+      suppressTerminalFocus(1200);
+      lockTerminalIme(1200);
+      keepTerminalBlurred();
+      event.preventDefault();
+      syncKeyboardButtonState();
+      return;
+    }
     releaseTerminalFocusSuppression();
-    window.requestAnimationFrame(() => {
-      if (state.connected) state.term?.focus();
-    });
+    if (state.connected) {
+      if (terminalHasFocus()) {
+        // Android IME can be hidden via its own button while the hidden
+        // textarea keeps focus. Cycle focus synchronously inside touchend so
+        // WebView retains user activation and invokes showSoftInput().
+        state.term?.blur();
+      }
+      state.term?.focus();
+    }
+    syncKeyboardButtonState();
   }
 }
 
@@ -4997,7 +5107,7 @@ function cardKey(card) {
 
 function loadCollapsedCards() {
   try {
-    const raw = JSON.parse(localStorage.getItem(COLLAPSED_CARDS_KEY) || "[]");
+    const raw = JSON.parse(safeStorageGet(COLLAPSED_CARDS_KEY) || "[]");
     return new Set(Array.isArray(raw) ? raw.map(String) : []);
   } catch {
     return new Set();
@@ -5089,6 +5199,9 @@ function setConnected(connected, { preserveJournal = false } = {}) {
     applyFeatureVisibility();
   }
   if (!connected) {
+    clearTerminalTouchTimer();
+    terminalTouch.active = false;
+    releaseTerminalFocusSuppression();
     clearInterval(serialControlTimer);
     serialControlTimer = null;
     serialControlPolling = false;
@@ -5229,7 +5342,7 @@ async function restoreAuthorizedDevice() {
     return;
   }
   try {
-    const lastDeviceId = localStorage.getItem(LAST_DEVICE_ID_KEY);
+    const lastDeviceId = safeStorageGet(LAST_DEVICE_ID_KEY);
     const devices = await bleTransport.getDevices(
       lastDeviceId ? [lastDeviceId] : [],
     );
@@ -6486,7 +6599,7 @@ async function connectOnce({ chooseDevice = false, reselectId = null, signal } =
       }
     }
     if (restoredAttempt && !signal?.aborted && !needsReselect) {
-      localStorage.removeItem(LAST_DEVICE_ID_KEY);
+      safeStorageRemove(LAST_DEVICE_ID_KEY);
       state.device = null;
       state.deviceRestored = false;
       appendLine(`[restore] ${t("authorizedDeviceFailed")}`);
@@ -6674,49 +6787,49 @@ function saveLog(view = state.logView) {
 }
 
 function loadPersisted() {
-  state.logView = localStorage.getItem("linkr-log-view") === "raw" ? "raw" : "reading";
+  state.logView = safeStorageGet("linkr-log-view") === "raw" ? "raw" : "reading";
   elements.logViewSelect.value = state.logView;
-  state.uartMode = normalizeUartMode(localStorage.getItem(UART_MODE_KEY));
+  state.uartMode = normalizeUartMode(safeStorageGet(UART_MODE_KEY));
   /* Desktop windows follow their own size by default; a native shell does
    * not, because its soft keyboard would otherwise reflow the target twice a
    * second. The switch itself is offered everywhere. */
-  const savedRemoteSize = localStorage.getItem(REMOTE_SIZE_KEY);
+  const savedRemoteSize = safeStorageGet(REMOTE_SIZE_KEY);
   state.remoteSizeSync = savedRemoteSize === null
     ? !handlesTerminalGeometryLocally()
     : savedRemoteSize === "1";
   renderUartMode();
-  const uart = localStorage.getItem("linkr-uart");
+  const uart = safeStorageGet("linkr-uart");
   if (uart) {
     elements.uartInput.value = uart;
   }
   syncBaudControls();
-  const enter = localStorage.getItem("linkr-enter");
+  const enter = safeStorageGet("linkr-enter");
   if (enter) {
     elements.enterSelect.value = enter;
   }
-  const chunk = localStorage.getItem("linkr-chunk");
+  const chunk = safeStorageGet("linkr-chunk");
   if (chunk) {
     elements.chunkInput.value = chunk;
   }
-  if (localStorage.getItem("linkr-echo") === "1") {
+  if (safeStorageGet("linkr-echo") === "1") {
     elements.localEchoInput.checked = true;
   }
   if (elements.remoteSizeInput) {
     elements.remoteSizeInput.checked = state.remoteSizeSync;
   }
 
-  if (localStorage.getItem("linkr-debug") === "1") {
+  if (safeStorageGet("linkr-debug") === "1") {
     elements.debugInput.checked = true;
   }
-  const fs = parseInt(localStorage.getItem("linkr-font"), 10);
+  const fs = parseInt(safeStorageGet("linkr-font"), 10);
   if (Number.isFinite(fs)) {
     state.fontSize = fs;
   }
-  const fontFamily = localStorage.getItem(FONT_FAMILY_KEY);
+  const fontFamily = safeStorageGet(FONT_FAMILY_KEY);
   state.fontFamily = TERMINAL_FONTS[fontFamily] ? fontFamily : "system";
   applyTerminalFont(state.fontFamily);
-  state.sidebarCollapsed = localStorage.getItem("linkr-sidebar") !== "open";
-  const savedHost = localStorage.getItem(WS_HOST_KEY);
+  state.sidebarCollapsed = safeStorageGet("linkr-sidebar") !== "open";
+  const savedHost = safeStorageGet(WS_HOST_KEY);
   if (savedHost && elements.wsHostInput) {
     elements.wsHostInput.value = savedHost;
   }
@@ -7086,6 +7199,44 @@ function closeSidebar({ restoreFocus = true } = {}) {
   });
 }
 
+function initSettingsTabs() {
+  // A page may contain several cards with independent capability flags.
+  // Keep those flags on the cards and switch their shared panel as a unit.
+  const cards = elements.controls.querySelectorAll(":scope > [data-settings-page]");
+  for (const tab of elements.settingsTabs) {
+    const name = tab.dataset.settingsTarget;
+    const panel = document.createElement("div");
+    tab.id = `settings-tab-${name}`;
+    panel.id = `settings-panel-${name}`;
+    panel.className = "settings-tabpanel";
+    panel.setAttribute("role", "tabpanel");
+    panel.setAttribute("aria-labelledby", tab.id);
+    tab.setAttribute("aria-controls", panel.id);
+    for (const card of cards) {
+      if (card.dataset.settingsPage === name) panel.append(card);
+    }
+    elements.controls.append(panel);
+    tab.addEventListener("click", () => setSettingsPage(name));
+    tab.addEventListener("keydown", event => {
+      if (event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return;
+      const tabs = [...elements.settingsTabs].filter(item => !item.hidden && !item.disabled);
+      const current = tabs.indexOf(tab);
+      if (current < 0) return;
+      let next;
+      switch (event.key) {
+        case "ArrowLeft": next = (current + tabs.length - 1) % tabs.length; break;
+        case "ArrowRight": next = (current + 1) % tabs.length; break;
+        case "Home": next = 0; break;
+        case "End": next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      tabs[next].focus();
+      if (next !== current) tabs[next].click();
+    });
+  }
+}
+
 function setSettingsPage(page) {
   const wanted = ["connection", "terminal", "network", "board", "about",
     ...(agentSettings ? ["ai"] : [])].includes(page) ? page : "connection";
@@ -7104,6 +7255,8 @@ function setSettingsPage(page) {
     const selected = tab.dataset.settingsTarget === next;
     tab.classList.toggle("active", selected);
     tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    $(tab.getAttribute("aria-controls")).hidden = !selected;
   });
   saveSetting("linkr-settings-page", next);
 }
@@ -7276,7 +7429,9 @@ function bind() {
     observer.observe(elements.eventLogPanel);
   }
   document.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
     if (event.key !== "Escape" || !uiLog.open) return;
+    if (event.target?.closest?.(".xterm, #agentPanel, dialog[open], #mcpApproval:not([hidden])")) return;
     event.preventDefault();
     setEventLogOpen(false);
     elements.eventLogBtn.focus({ preventScroll: true });
@@ -7312,7 +7467,7 @@ function bind() {
   elements.terminalKeyButtons.forEach((button) => {
     button.addEventListener("click", () => {
       if (!state.connected) return;
-      const key = button.dataset.terminalKey;
+      const key = button.dataset.terminalKey || button.dataset.navigationShortcut;
       const modifiers = pendingModifiers();
       const data = terminalKeySequence(key, state.term?.modes.applicationCursorKeysMode, modifiers);
       resetModifiers();
@@ -7536,7 +7691,13 @@ function bind() {
       }
       const cmd = item.getAttribute("data-cmd");
       if (cmd) {
-        sendText(cmd).catch((error) => appendLine(`[error] ${error.message}`));
+        if (/<[^>]+>/.test(cmd)) {
+          if (!state.connected) return;
+          markTerminalBusy();
+          writeText(cmd).catch((error) => appendLine(`[error] ${error.message}`));
+        } else {
+          sendText(cmd).catch((error) => appendLine(`[error] ${error.message}`));
+        }
       }
     });
   }
@@ -7583,9 +7744,6 @@ function bind() {
   elements.panelToggle.addEventListener("click", toggleSidebar);
   elements.drawerClose.addEventListener("click", () => closeSidebar());
   elements.drawerBackdrop.addEventListener("click", () => closeSidebar());
-  elements.settingsTabs.forEach((tab) => {
-    tab.addEventListener("click", () => setSettingsPage(tab.dataset.settingsTarget));
-  });
   elements.wsHostInput.addEventListener("input", () => {
     setWsHostError();
     elements.wsTokenInput.value = lanTokens.selectHost(elements.wsHostInput.value);
@@ -7608,7 +7766,7 @@ function bind() {
     if (touch) {
       const dx = touch.clientX - drawerTouchStart.x;
       const dy = touch.clientY - drawerTouchStart.y;
-      if (dx > 72 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+      if (dx < -72 && Math.abs(dx) > Math.abs(dy) * 1.2) {
         closeSidebar();
       }
     }
@@ -7621,6 +7779,13 @@ function bind() {
     // Escape may cancel a mobile/IME composition without leaving its editor.
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
+      if (
+        document.querySelector("dialog[open]") ||
+        document.querySelector("#mcpApproval:not([hidden])") ||
+        event.target?.closest?.(".select-panel, .bond-input")
+      ) {
+        return;
+      }
       if (
         usesSettingsDrawer() &&
         elements.appShell.classList.contains("sidebar-open")
@@ -7806,7 +7971,7 @@ function beeConnectionStatus() {
     deviceId: isLan ? (state.wsHost || "") : (state.deviceId || device?.id || ""),
     legacy: Boolean(state.legacy),
     management: capability,
-    savedDeviceId: localStorage.getItem(LAST_DEVICE_ID_KEY) || null,
+    savedDeviceId: safeStorageGet(LAST_DEVICE_ID_KEY) || null,
   };
 }
 
@@ -7892,7 +8057,7 @@ async function connectBee({ deviceId, name, signal } = {}) {
     }
     device = { id: found[0].deviceId, name: found[0].name };
   } else {
-    const saved = localStorage.getItem(LAST_DEVICE_ID_KEY);
+    const saved = safeStorageGet(LAST_DEVICE_ID_KEY);
     if (!saved) throw new Error("No Linkr Bee is saved in the app. Run scan_bee_devices first.");
     device = { id: saved, name: state.device?.name || "" };
   }
@@ -7911,7 +8076,7 @@ async function disconnectBee({ forget = false, signal } = {}) {
     await disconnect();
   }
   if (forget) {
-    localStorage.removeItem(LAST_DEVICE_ID_KEY);
+    safeStorageRemove(LAST_DEVICE_ID_KEY);
     state.device = null;
     state.deviceRestored = false;
     state.bleReselectId = null;
@@ -8077,6 +8242,7 @@ function initMcp() {
 }
 
 function init() {
+  initSettingsTabs();
   loadPersisted();
   aboutPage = createAboutPage({ section: $("aboutPage"), getLang: () => lang });
   agentSettings = createAgentSettings({
@@ -8085,12 +8251,12 @@ function init() {
     bindingAction: (action) => agentPanel.targetBinding(action),
     control: (command) => sendControl(command, { returnResponse: true, quiet: true }),
   });
-  setSettingsPage(localStorage.getItem("linkr-settings-page") || "connection");
+  setSettingsPage(safeStorageGet("linkr-settings-page") || "connection");
   initTerminal();
   applyTheme();
   applyLang();
   applySidebar();
-  if (localStorage.getItem(TRANSPORT_KEY) === "ws") {
+  if (safeStorageGet(TRANSPORT_KEY) === "ws") {
     setTransportMode("ws");
   }
   setConnected(false);
