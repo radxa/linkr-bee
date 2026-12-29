@@ -205,14 +205,16 @@ const prefersSettingsDrawer = isHarmonyHost || coarsePointerMedia.matches;
  * viewport scrollbar used to show. */
 const terminalScrollbarWidth = coarsePointerMedia.matches ? 8 : 10;
 
+function terminalHostPlatform() {
+  return window.LinkrNativeBle?.platform || globalThis.Capacitor?.getPlatform?.();
+}
+
 /* Native shells shrink their own WebView when the soft keyboard opens. Keep
  * that local: a resize caused by the keyboard is a display change, not a
  * request to reflow the remote shell. Browsers still synchronize the remote
  * tty with stty, because their viewport is the actual terminal window. */
 function handlesTerminalGeometryLocally() {
-  const platform =
-    window.LinkrNativeBle?.platform ||
-    globalThis.Capacitor?.getPlatform?.();
+  const platform = terminalHostPlatform();
   return platform === "android" || platform === "ios" || isHarmonyHost;
 }
 
@@ -3346,6 +3348,7 @@ const terminalTouch = {
   cancelled: false,
   suppressClick: false,
   suppressFocusUntil: 0,
+  blurTimers: [],
   timer: 0,
 };
 
@@ -3372,23 +3375,67 @@ function clearTerminalTouchTimer() {
   }
 }
 
+let terminalImeLock = null;
+
+function unlockTerminalIme() {
+  const lock = terminalImeLock;
+  if (!lock) return;
+  terminalImeLock = null;
+  window.clearTimeout(lock.timer);
+  const { textarea, inputMode, readOnly } = lock;
+  if (state.term?.textarea !== textarea) return;
+
+  // xterm owns readOnly during replay and disconnect. Undo only our changes.
+  if (!readOnly) textarea.readOnly = state.term.options.disableStdin;
+  if (textarea.inputMode === "none") {
+    if (inputMode === null) textarea.removeAttribute("inputmode");
+    else textarea.setAttribute("inputmode", inputMode);
+  }
+}
+
+function lockTerminalIme(ms) {
+  const textarea = state.term?.textarea;
+  if (!textarea) return;
+  unlockTerminalIme();
+  terminalImeLock = {
+    textarea,
+    inputMode: textarea.getAttribute("inputmode"),
+    readOnly: textarea.readOnly,
+    timer: window.setTimeout(unlockTerminalIme, ms),
+  };
+  textarea.readOnly = true;
+  textarea.inputMode = "none";
+}
+
+// A later scroll also suppresses focus but must preserve an already open IME.
+function clearTerminalBlurTimers() {
+  for (const timer of terminalTouch.blurTimers) window.clearTimeout(timer);
+  terminalTouch.blurTimers.length = 0;
+}
+
 function suppressTerminalFocus(ms = 600) {
+  clearTerminalBlurTimers();
   terminalTouch.suppressClick = true;
   terminalTouch.suppressFocusUntil = performance.now() + ms;
 }
 
 function releaseTerminalFocusSuppression() {
+  clearTerminalBlurTimers();
   terminalTouch.suppressClick = false;
   terminalTouch.suppressFocusUntil = 0;
+  unlockTerminalIme();
 }
 
 function terminalFocusSuppressed() {
   return performance.now() < terminalTouch.suppressFocusUntil;
 }
 
-function blurTerminalIfFocusSuppressed() {
-  if (terminalFocusSuppressed()) {
-    state.term?.blur();
+function keepTerminalBlurred() {
+  state.term?.blur();
+  for (const delay of [0, 120, 400, 800]) {
+    terminalTouch.blurTimers.push(window.setTimeout(() => {
+      if (terminalFocusSuppressed()) state.term?.blur();
+    }, delay));
   }
 }
 
@@ -3910,20 +3957,39 @@ function finishTerminalTouch(event) {
     // reopening the keyboard after a scroll or selection gesture. The next
     // touchstart releases the guard, so a deliberate tap still opens it.
     suppressTerminalFocus(1200);
-    if (blurOnEnd) {
-      state.term?.blur();
-      for (const delay of [0, 120, 400, 800]) {
-        window.setTimeout(blurTerminalIfFocusSuppressed, delay);
-      }
-    }
+    if (blurOnEnd) keepTerminalBlurred();
     event.preventDefault();
     return;
   }
   if (!wasMoved) {
+    // On a hybrid desktop, focus alone does not mean a keyboard is visible.
+    // Only the Android WebView needs an IME toggle inside the user gesture.
+    if (terminalHostPlatform() !== "android" || !coarsePointerMedia.matches) {
+      releaseTerminalFocusSuppression();
+      window.requestAnimationFrame(() => {
+        if (state.connected && !terminalFocusSuppressed()) state.term?.focus();
+      });
+      return;
+    }
+    if (softKeyboardIsVisible()) {
+      suppressTerminalFocus(1200);
+      lockTerminalIme(1200);
+      keepTerminalBlurred();
+      event.preventDefault();
+      syncKeyboardButtonState();
+      return;
+    }
     releaseTerminalFocusSuppression();
-    window.requestAnimationFrame(() => {
-      if (state.connected) state.term?.focus();
-    });
+    if (state.connected) {
+      if (terminalHasFocus()) {
+        // Android IME can be hidden via its own button while the hidden
+        // textarea keeps focus. Cycle focus synchronously inside touchend so
+        // WebView retains user activation and invokes showSoftInput().
+        state.term?.blur();
+      }
+      state.term?.focus();
+    }
+    syncKeyboardButtonState();
   }
 }
 
@@ -5089,6 +5155,9 @@ function setConnected(connected, { preserveJournal = false } = {}) {
     applyFeatureVisibility();
   }
   if (!connected) {
+    clearTerminalTouchTimer();
+    terminalTouch.active = false;
+    releaseTerminalFocusSuppression();
     clearInterval(serialControlTimer);
     serialControlTimer = null;
     serialControlPolling = false;
