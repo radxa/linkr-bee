@@ -199,3 +199,91 @@ for (const args of [{ query: "" }, { query: "x".repeat(161) }, { query: "uart", 
     assert.equal(requests.length, 0);
   });
 }
+
+test("generic words and model substrings do not hijack short board inference", async () => {
+  const catalog = { products: [
+    ...products.products,
+    { name: "Radxa CM3 IO Board", id: "cm3-io-board", public_urls: { zh: `${site}/compute/cm3-io` } },
+    { name: "Radxa ROCK 5B", id: "rock-5b", public_urls: { zh: `${site}/rock5/rock5b` } },
+    { name: "Radxa ROCK 5B+", id: "rock-5b-plus", public_urls: { zh: `${site}/rock5/rock5b-plus` } },
+  ] };
+  const extraRoutes = [
+    ...routes,
+    "/compute/cm3-io/uart",
+    "/rock5/rock5b/uart",
+    "/rock5/rock5b/hardware/gpio",
+    "/rock5/rock5b-plus/uart",
+    "/dragon/q8b/gpio",
+    "/dragon/q8b/overview",
+  ];
+  const { search } = fixture({
+    override: url => url.includes("products.json") ? new Response(JSON.stringify(catalog))
+      : url.includes("sitemap.xml") ? new Response(sitemap(extraRoutes.map(r => site + r))) : null,
+  });
+
+  const generic = await search({ query: "my board uart" });
+  assert.deepEqual(generic.matchedBoards, [], "generic 'board' must not hijack to CM3 IO Board");
+
+  const shortExplicit = await search({ board: "5B", query: "uart" });
+  assert.deepEqual(shortExplicit.matchedBoards, ["Radxa ROCK 5B"]);
+  assert.deepEqual(shortExplicit.results.map(r => r.url), [`${site}/rock5/rock5b/uart`]);
+  const inferred = await search({ query: "5B 串口" });
+  assert.deepEqual(inferred.results, shortExplicit.results);
+  assert.deepEqual((await search({ query: "5b的GPIO" })).matchedBoards, ["Radxa ROCK 5B"]);
+  assert.deepEqual((await search({ query: "5B GPIO" })).results.map(r => r.url), [`${site}/rock5/rock5b/hardware/gpio`]);
+  assert.deepEqual((await search({ query: "5B+ 串口" })).matchedBoards, ["Radxa ROCK 5B+"]);
+  for (const query of ["15B UART", "5 B UART", "5BA UART"]) {
+    assert.deepEqual((await search({ query })).matchedBoards, []);
+  }
+
+  const stopWord = await search({ board: "Q8B", query: "uart on q8b" });
+  assert.ok(stopWord.results.every(r => !r.url.endsWith("/overview")), "'on' must not match /dragon/");
+});
+
+test("English aliases only select topics at word boundaries", async () => {
+  const extra = ["/dragon/q8b/accessories", "/dragon/q8b/spi"];
+  const { search } = fixture({ override: url => url.includes("sitemap.xml")
+    ? new Response(sitemap([...routes, ...extra].map(route => site + route))) : null });
+  const root = await search({ query: "What is the Dragon Q8B?" });
+  assert.equal(root.results[0].url, `${site}/dragon/q8b`);
+  assert.deepEqual((await search({ query: "Q8B HAT" })).results.map(r => r.url), [`${site}/dragon/q8b/accessories`]);
+  assert.equal((await search({ query: "Q8B SPI" })).results[0].url, `${site}/dragon/q8b/spi`);
+  for (const term of ["spin", "chat", "needle"]) {
+    assert.equal((await search({ query: term, board: "Q8B" })).totalMatches, 0);
+  }
+});
+
+test("expanded Chinese topic aliases, unmapped topic warning, GitHub rate-limit message, and pinned revision", async () => {
+  const extraRoutes = [
+    ...routes,
+    "/dragon/q8b/hardware-design/gpio-pinout",
+    "/dragon/q8b/system-config/camera-csi",
+    "/dragon/q8b/download",
+  ];
+  const { search } = fixture({
+    override: url => url.includes("sitemap.xml") ? new Response(sitemap(extraRoutes.map(r => site + r))) : null,
+  });
+  const gpio = await search({ board: "Q8B", query: "引脚" });
+  assert.ok(gpio.results.some(r => r.url.includes("gpio-pinout")));
+  const camera = await search({ board: "Q8B", query: "摄像头" });
+  assert.ok(camera.results.some(r => r.url.includes("camera-csi")));
+  const dl = await search({ board: "Q8B", query: "下载" });
+  assert.ok(dl.results.some(r => r.url.includes("download")));
+
+  const unmapped = await search({ board: "Q8B", query: "某神秘量子芯片" });
+  assert.equal(unmapped.results.length, 0);
+  assert.ok(unmapped.warnings.length > 0);
+
+  const limited = fixture({
+    override: url => url.includes("api.github.com")
+      ? new Response("rate limit", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1700000000" } })
+      : null,
+  });
+  await assert.rejects(limited.search({ query: "uart", source: "repository" }), /rate limit/i);
+
+  const pinned = fixture();
+  const repoResult = await pinned.search({ query: "uart", board: "Q8B", source: "repository" });
+  assert.equal(repoResult.results[0].url, `https://raw.githubusercontent.com/radxa-docs/docs/${revision}/docs/dragon/q8b/system-config/uart-debug.mdx`);
+  const repoRoot = await pinned.search({ query: "DragonQ8B 的文档", source: "repository" });
+  assert.equal(repoRoot.results[0].sourceUrl, `https://raw.githubusercontent.com/radxa-docs/docs/${revision}/docs/dragon/q8b/README.md`);
+});

@@ -232,6 +232,8 @@ function createHost({
   accessory = null,
   bee = null,
   residentAgent = null,
+  listPrompts = null,
+  getPrompt = null,
   requestApproval = async () => ({ approved: true }),
   storage = memoryStorage(),
   onChange = () => {},
@@ -244,6 +246,8 @@ function createHost({
     readLog: readLog || (() => ({ text: "", start: 0, cursor: 0, latestCursor: 0, truncated: false })),
     accessory,
     bee,
+    listPrompts,
+    getPrompt,
     residentAgent,
     requestApproval,
     getLang,
@@ -377,6 +381,27 @@ test("empty resources/prompts lists and logging level are accepted", async () =>
   assert.deepEqual((await rpc(host, "resources/templates/list")).message.result, { resourceTemplates: [] });
   assert.deepEqual((await rpc(host, "prompts/list")).message.result, { prompts: [] });
   assert.deepEqual((await rpc(host, "logging/setLevel", { level: "debug" })).message.result, {});
+});
+
+test("prompts/list and prompts/get expose configured built-in skills", async () => {
+  const host = createHost({
+    listPrompts: async () => [{ name: "radxa-docs", description: "Official Radxa docs" }],
+    getPrompt: async (name) => name === "radxa-docs"
+      ? { name: "radxa-docs", description: "Official Radxa docs", content: "# Radxa docs body" }
+      : null,
+  });
+  const init = await rpc(host, "initialize");
+  assert.deepEqual(init.message.result.capabilities.prompts, { listChanged: false });
+  assert.deepEqual((await rpc(host, "prompts/list")).message.result, {
+    prompts: [{ name: "radxa-docs", description: "Official Radxa docs" }],
+  });
+  const fetched = await rpc(host, "prompts/get", { name: "radxa-docs" });
+  assert.deepEqual(fetched.message.result, {
+    description: "Official Radxa docs",
+    messages: [{ role: "user", content: { type: "text", text: "# Radxa docs body" } }],
+  });
+  const missing = await rpc(host, "prompts/get", { name: "unknown" });
+  assert.equal(missing.message.error.code, -32602);
 });
 
 test("read tools return only the documented device evidence", async () => {

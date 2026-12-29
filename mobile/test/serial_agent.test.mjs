@@ -76,6 +76,25 @@ function makeAgent({ getStatus, readLog, sendInput, ...options }) {
   } });
 }
 
+test("compaction identifies the active task's evicted skill and forgets it next task", async () => {
+  const requests = [];
+  const agent = makeAgent({ config, getStatus: () => status,
+    webReader: async ({url}) => ({url, text: "a".repeat(11999)}),
+    stream: fakeStream(context => {
+      requests.push(structuredClone(context.messages));
+      if (requests.length === 1) return [call("load_skill", {name: "radxa-docs"})];
+      if (requests.length < 5) return [call("read_web_page", {url: "https://example.org/" + requests.length})];
+      return [{type: "text", text: "Done"}];
+    }) });
+  await agent.prompt("Read the documentation");
+  assert.equal(requests.length, 5);
+  const summaries = messages => messages.flatMap(m => Array.isArray(m.content) ?
+    m.content.filter(p => p.diagnosticSummary).map(p => p.text) : []).join("\n");
+  assert.match(summaries(requests.at(-1)), /Loaded skills evicted from context: radxa-docs/);
+  await agent.prompt("New task");
+  assert.doesNotMatch(summaries(requests.at(-1)), /Loaded skills evicted/);
+});
+
 test("real Pi loop reads target logs and supplies them to the next model turn", async () => {
   let turns = 0;
   const agent = makeAgent({ config, getStatus: () => status,

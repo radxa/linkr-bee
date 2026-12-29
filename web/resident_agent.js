@@ -855,6 +855,18 @@ export function createResidentAgent(deps = {}) {
     // Keep the gate held until the runner (or its initialization) settles.
   }
 
+  function invalidateBoardPrompt() {
+    const data = readSessions();
+    let changed = false;
+    for (const session of Object.values(data.sessions)) {
+      if (session?.promptLoaded) {
+        session.promptLoaded = false;
+        changed = true;
+      }
+    }
+    if (changed) writeSessions(data);
+  }
+
   return {
     getStatus,
     isBusy,
@@ -863,6 +875,7 @@ export function createResidentAgent(deps = {}) {
     listTasks,
     cancelTask,
     cancelAll,
+    invalidateBoardPrompt,
     dispose,
     /* Exposed for tests and for the A2A adapter's task mapping. */
     publicTask,

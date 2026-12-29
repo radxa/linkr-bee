@@ -38,6 +38,7 @@ import {
   PROMPT_CLEAR_COMMAND,
   PROMPT_QUERY_COMMAND,
   assemblePrompt,
+  normalizePromptText,
   parsePromptChunk,
   parsePromptStatus,
   promptGetCommand,
@@ -4883,7 +4884,9 @@ async function readBoardPrompt() {
     const text = await boardSend(promptGetCommand({ offset }), { quiet: true });
     const chunk = parsePromptChunk(text);
     if (!chunk) {
-      throw new Error(boardReply(text).error || t("boardCmdError"));
+      const err = boardReply(text).error || "";
+      if (offset === 0 && /\bprompt=empty\b/i.test(err)) return "";
+      throw new Error(err || t("boardCmdError"));
     }
     chunks.push(chunk);
     offset += chunk.hex.length / 2;
@@ -4895,7 +4898,7 @@ async function readBoardPrompt() {
 
 function updateBoardPromptCount() {
   if (!elements.boardPromptCount || !elements.boardPromptText) return;
-  const bytes = new TextEncoder().encode(elements.boardPromptText.value).length;
+  const bytes = new TextEncoder().encode(normalizePromptText(elements.boardPromptText.value)).length;
   elements.boardPromptCount.textContent = `${bytes} / 240`;
   elements.boardPromptCount.classList.toggle("is-over", bytes > 240);
 }
@@ -4910,7 +4913,10 @@ async function refreshBoardPromptStatus({ quiet = true } = {}) {
   if (!boardUsable() || state.features.prompt === false) return null;
   try {
     const text = await boardSend(PROMPT_QUERY_COMMAND, { quiet });
-    if (hideUnsupportedFeature("prompt", text)) return null;
+    if (hideUnsupportedFeature("prompt", text) || /unknown command/i.test(String(text || ""))) {
+      setFeature("prompt", false);
+      return null;
+    }
     const status = parsePromptStatus(text);
     if (status) setFeature("prompt", true);
     if (!status) {
@@ -4957,6 +4963,8 @@ async function saveBoardPrompt() {
       return;
     }
     await refreshBoardPromptStatus({ quiet: false });
+    agentPanel?.boardPromptChanged?.();
+    residentAgent?.invalidateBoardPrompt?.();
     boardStatus(elements.boardPromptStatus,
       `${t("boardPromptSaved")} · ${state.boardPromptBytes} ${t("boardPromptBytes")}`, "ok");
   } catch (error) {
@@ -4976,19 +4984,26 @@ async function clearBoardPrompt() {
     elements.boardPromptText.value = "";
     updateBoardPromptCount();
     boardPromptStatusText(0);
+    agentPanel?.boardPromptChanged?.();
+    residentAgent?.invalidateBoardPrompt?.();
   } catch (error) {
     boardStatus(elements.boardPromptStatus, error.message, "error");
   }
 }
 
 /* The assistant runtime asks for the instructions when a conversation starts;
- * a missing or unsupported board prompt must never block the assistant. */
+ * an empty or unsupported board prompt returns "", while transient transport
+ * errors propagate so the resident agent can retry on the next turn. */
 async function readBoardPromptForAgent() {
-  if (!boardUsable()) return "";
+  if (!boardUsable() || state.features.prompt === false) return "";
   try {
     return await readBoardPrompt();
-  } catch {
-    return "";
+  } catch (error) {
+    const message = String(error?.message || error || "");
+    if (/\bprompt=empty\b/i.test(message) || isUnsupportedReply(message) || /unknown command/i.test(message)) {
+      return "";
+    }
+    throw error;
   }
 }
 
@@ -8206,12 +8221,25 @@ function initMcp() {
     getBridge: () => globalThis.LinkrMcp || null,
     storage,
     residentAgent,
+    listPrompts: async () => {
+      const runtime = await import("./agent_runtime.js");
+      const catalog = typeof runtime.builtinSkillCatalog === "function" ? await runtime.builtinSkillCatalog() : [];
+      return catalog.map((skill) => ({
+        name: skill.name,
+        description: `${skill.title}: ${skill.description}`,
+      }));
+    },
+    getPrompt: async (name) => {
+      const runtime = await import("./agent_runtime.js");
+      if (typeof runtime.loadBuiltinSkill !== "function") return null;
+      try { return await runtime.loadBuiltinSkill(name); }
+      catch { return null; }
+    },
     getDevice: () => agentPanel?.getDevice?.() || null,
     readLog: (options) => agentJournal.read(options),
     /* The accessory helpers are the app's own management-channel functions, so
      * an MCP change goes through the same read-back and redaction every other
      * host client uses. */
-    readBoardPrompt: readBoardPromptForAgent,
     accessory: {
       capability: accessoryCapability,
       command: accessoryCommand,
@@ -8293,6 +8321,7 @@ function init() {
     },
     button: $("agentButton"), getLang: () => lang,
     settings: agentSettings,
+    readBoardPrompt: readBoardPromptForAgent,
     bindingControl: command => sendControl(command, {returnResponse:true}),
     /* The assistant configures Linkr Bee itself over the encrypted management
      * channel. Approval happens in the panel, which owns the tool row and the

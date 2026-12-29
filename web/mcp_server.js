@@ -755,6 +755,8 @@ function withAbort(promise, signal) {
 
 export function createMcpHost(deps = {}) {
   if (!isPlainObject(deps)) throw new Error("MCP host dependencies must be an object.");
+  const listPrompts = typeof deps.listPrompts === "function" ? deps.listPrompts : null;
+  const getPrompt = typeof deps.getPrompt === "function" ? deps.getPrompt : null;
   let config = loadConfig(deps.storage);
   let bridgeSnapshot = null;
   let lastError = null;
@@ -1931,7 +1933,10 @@ export function createMcpHost(deps = {}) {
       : MCP_PROTOCOL_VERSIONS[0];
     return {
       protocolVersion,
-      capabilities: { tools: { listChanged: false } },
+      capabilities: {
+        tools: { listChanged: false },
+        ...(listPrompts ? { prompts: { listChanged: false } } : {}),
+      },
       serverInfo: { name: MCP_SERVER_NAME, version: MCP_SERVER_VERSION },
       instructions: MCP_INSTRUCTIONS,
     };
@@ -1952,7 +1957,23 @@ export function createMcpHost(deps = {}) {
       case "resources/templates/list":
         return { resourceTemplates: [] };
       case "prompts/list":
-        return { prompts: [] };
+        return { prompts: listPrompts ? await listPrompts() : [] };
+      case "prompts/get": {
+        if (!isPlainObject(params) || typeof params.name !== "string" || !params.name.trim()) {
+          throw new RpcError(-32602, "prompts/get requires a non-empty string params.name");
+        }
+        if (!getPrompt) {
+          throw new RpcError(-32601, "Method not found: prompts/get");
+        }
+        const prompt = await getPrompt(params.name, params.arguments);
+        if (!prompt || typeof prompt.content !== "string") {
+          throw new RpcError(-32602, `Unknown prompt: ${params.name}`);
+        }
+        return {
+          description: prompt.description || "",
+          messages: [{ role: "user", content: { type: "text", text: prompt.content } }],
+        };
+      }
       case "logging/setLevel":
         return {};
       default:
