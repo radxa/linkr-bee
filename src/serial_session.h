@@ -17,6 +17,8 @@ void linkr_session_close(const void *peer);
 uint32_t linkr_session_ticket(const void *peer, bool claim_if_idle);
 bool linkr_session_begin(uint32_t ticket);
 void linkr_session_end(void);
+/* Stable for one connection even when console ownership changes. */
+uint32_t linkr_session_id(const void *peer);
 uint32_t linkr_session_epoch(const void *peer);
 bool linkr_session_command_begin(const void *peer, uint32_t queued_epoch);
 bool linkr_session_control(const void *peer, const char *command,

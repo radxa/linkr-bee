@@ -133,3 +133,28 @@ test('intermediate commentary retains its presentation marker without accepting 
     {role:'assistant',text:'The result.'},
   ]);
 });
+
+test('session trimming preserves toolCall/toolResult pairs and redacts secrets', () => {
+  const store = storage();
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'Authorization: Bearer secret-tok-123' }], timestamp: 0 },
+    { role: 'assistant', content: [{ type: 'toolCall', id: 'c1', name: 'read_serial_log', arguments: { api_key: 'sk-abc' } }], timestamp: 1 },
+    { role: 'toolResult', toolCallId: 'c1', toolName: 'read_serial_log', content: [{ type: 'text', text: 'password=hunter2' }], timestamp: 2 },
+  ];
+  for (let i = 0; i < 42; i++) {
+    messages.push({ role: 'user', content: [{ type: 'text', text: `turn ${i}` }], timestamp: i + 3 });
+  }
+  saveSession(store, 'target:pairs', {
+    display: [{ role: 'user', text: 'token=my-secret-value' }],
+    messages,
+  });
+  const loaded = loadSession(store, 'target:pairs');
+  assert.notEqual(loaded.messages[0].role, 'toolResult');
+  assert.ok(!JSON.stringify(loaded.display).includes('my-secret-value'));
+  const smallStore = storage();
+  saveSession(smallStore, 'target:redact', { display: [], messages: messages.slice(0, 3) });
+  const redacted = JSON.stringify(loadSession(smallStore, 'target:redact').messages);
+  assert.ok(!redacted.includes('secret-tok-123'));
+  assert.ok(!redacted.includes('sk-abc'));
+  assert.ok(!redacted.includes('hunter2'));
+});

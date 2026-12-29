@@ -103,3 +103,54 @@ test("desktop keeps the rail visible while the terminal AI assistant is open", a
   await expect(page.locator("#agentPanel")).toBeVisible();
   await context.close();
 });
+
+test("settings tabs navigate by keyboard and skip unavailable sections", async ({ page }) => {
+  await openBoard(page, 390, 844);
+  const tab = name => page.locator(`.settings-tab[data-settings-target="${name}"]`);
+  const check = async name => {
+    const selected = tab(name);
+    await expect(selected).toBeFocused();
+    await expect(selected).toHaveAttribute("aria-selected", "true");
+    await expect(page.locator('.settings-tab[tabindex="0"]')).toHaveCount(1);
+    const panel = page.locator('[role="tabpanel"]:visible');
+    await expect(panel).toHaveCount(1);
+    await expect(panel).toHaveAttribute("aria-labelledby", await selected.getAttribute("id"));
+    await expect(selected).toHaveAttribute("aria-controls", await panel.getAttribute("id"));
+  };
+  await tab("board").focus();
+  await tab("network").evaluate(button => { button.hidden = true; });
+  await page.keyboard.press("ArrowLeft");
+  await check("terminal");
+  await page.keyboard.press("ArrowRight");
+  await check("board");
+  await page.keyboard.press("End");
+  await check("about");
+  await page.keyboard.press("ArrowRight");
+  await check("connection");
+  await page.keyboard.press("ArrowLeft");
+  await check("about");
+  await page.keyboard.press("Home");
+  await check("connection");
+});
+
+for (const width of [320, 338, 390]) {
+  test(`terminal toolbar at ${width}px keeps 44px targets inside the header`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("/");
+    await page.waitForSelector(".xterm");
+    const buttons = await page.locator(".terminal-head").evaluate(header => {
+      const rect = header.getBoundingClientRect();
+      return [...header.querySelectorAll(".term-tool")].filter(b => b.offsetWidth).map(b => {
+        const box = b.getBoundingClientRect();
+        return { id: b.id, width: box.width, height: box.height,
+          inside: box.left >= rect.left - 1 && box.right <= rect.right + 1 };
+      });
+    });
+    expect(buttons.map(b => b.id)).toContain("copyBtn");
+    for (const button of buttons) {
+      expect(button.width, button.id).toBeGreaterThanOrEqual(44);
+      expect(button.height, button.id).toBeGreaterThanOrEqual(44);
+      expect(button.inside, button.id).toBe(true);
+    }
+  });
+}

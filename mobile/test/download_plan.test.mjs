@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { isGuardedCommand } from '../../web/agent_execution_policy.js';
 import { targetDownloadPlan } from '../../web/download_plan.js';
 import { fetchDownload, requestComputerDownload } from '../../web/local_download.js';
 const probe={executionStatus:'completed',exitCode:0,evidence:'LINKR_TOOL:curl\nLINKR_TOOL:sha256sum\n'};
@@ -13,6 +14,32 @@ test('target plans require completed probes and absolute destinations',()=>{
  for(const p of [null,{...probe,executionStatus:'unknown'},{...probe,evidenceTruncated:true},{...probe,evidence:''}]) assert.throws(()=>targetDownloadPlan({url:'https://example.org/a',path:'/tmp/a'},p));
  assert.throws(()=>targetDownloadPlan({url:'https://example.org/a',path:'relative'},probe));
  assert.throws(()=>targetDownloadPlan({url:'file:///a',path:'/tmp/a'},probe));
+});
+
+test('without hard links, a concurrent destination wins even if mv reports success', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'linkr-download-move-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'image.bin');
+  const { command } = targetDownloadPlan({ url: 'https://example.org/a', path }, probe);
+  assert.equal(isGuardedCommand(command), false, 'normal downloads must not be classified as forced removal');
+  const run = move => spawnSync('/bin/sh', ['-c', `
+    curl() { printf payload > "$4"; }
+    sha256sum() { printf hash; }
+    ln() { return 1; }
+    ${move}
+    ${command}
+  `], { encoding: 'utf8' });
+  const skipped = run('mv() { return 0; }');
+  assert.equal(skipped.status, 73);
+  assert.doesNotMatch(skipped.stdout, /LINKR_BYTES/);
+  const saved = run('');
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.equal(readFileSync(path, 'utf8'), 'payload');
+  rmSync(path);
+  const race = run('mv() { printf prior > "$d"; command mv "$@"; }');
+  assert.notEqual(race.status, 0);
+  assert.doesNotMatch(race.stdout, /LINKR_BYTES/);
+  assert.equal(readFileSync(path, 'utf8'), 'prior');
 });
 
 test('target downloads verify hashes and never overwrite destinations',()=>{

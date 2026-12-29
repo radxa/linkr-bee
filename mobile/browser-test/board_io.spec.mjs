@@ -10,7 +10,7 @@ async function openApp(page) {
   await page.route("**/app.js?*", async (route) => {
     const response = await route.fetch();
     await route.fulfill({ response, body: await response.text() +
-      "\nwindow.__test = { state, setConnected, readBoardPrompt, setControl: fn => { sendControl = fn; } };" });
+      "\nwindow.__test = { state, setConnected, readBoardPrompt, agentSettings, updateBoardIoControls, setControl: fn => { sendControl = fn; } };" });
   });
   await page.goto("/");
   await page.waitForFunction(() => window.__test?.state.term);
@@ -202,6 +202,14 @@ test("LED swatches and a custom colour send @l commands", async ({ page }) => {
     "@l=0,255,0": "OK led rgb=00ff00",
   } });
   await openBoardPage(page);
+
+  const targets = page.locator("#boardLedCard .board-swatch, #boardLedColor");
+  await expect(targets).toHaveCount(9);
+  const sizes = await targets.evaluateAll((items) => items.map((item) => {
+    const { width, height } = item.getBoundingClientRect();
+    return Math.min(width, height);
+  }));
+  expect(Math.min(...sizes)).toBeGreaterThanOrEqual(44);
 
   await page.locator('.board-swatch[data-hex="ff0000"]').tap();
   await expect(page.locator("#boardLedStatus")).toContainText("FF0000");
@@ -423,6 +431,29 @@ test("the merged card neither clips nor misaligns in a narrow drawer", async ({ 
   // The slot description must be visible in full, not ellipsised by a 2-column row.
   const selectText = await page.locator("#boardLearnSlot option").first().textContent();
   expect(selectText).toContain("0");
+});
+
+test("board prompt controls follow both task activity and management availability", async ({ page }) => {
+  await openApp(page);
+  await mockBoard(page);
+  await openAiPage(page);
+  const controls = page.locator("#boardPromptText, #boardPromptLoad, #boardPromptSave, #boardPromptClear");
+  const expectDisabled = disabled => expect.poll(() => controls.evaluateAll(els => els.map(el => el.disabled)))
+    .toEqual(Array(4).fill(disabled));
+  await expectDisabled(false);
+  await page.evaluate(() => {
+    window.__test.agentSettings.setBusy(true);
+    window.__test.updateBoardIoControls();
+  });
+  await expectDisabled(true);
+  await page.evaluate(() => window.__test.agentSettings.setBusy(false));
+  await expectDisabled(false);
+  await page.evaluate(() => {
+    window.__test.agentSettings.setBusy(true);
+    window.__test.setConnected(false);
+    window.__test.agentSettings.setBusy(false);
+  });
+  await expectDisabled(true);
 });
 
 test("the board prompt is saved, read back for the assistant, and cleared", async ({ page }) => {

@@ -487,7 +487,8 @@ h1 {
 }
 
 .ts-btn {
-  height: 30px;
+  height: 36px;
+  min-height: 36px;
   border: 1px solid transparent;
   border-radius: 8px;
   background: transparent;
@@ -1720,8 +1721,9 @@ body,
   display: none;
   width: 14px;
   height: 14px;
-  border: 2px solid rgba(255, 255, 255, 0.45);
-  border-top-color: #fff;
+  border: 2px solid transparent;
+  border-top-color: currentColor;
+  border-left-color: currentColor;
   border-radius: 999px;
   animation: spin 0.7s linear infinite;
 }
@@ -1929,18 +1931,28 @@ body,
   color: var(--muted);
 }
 
+@media (pointer: coarse) {
+  .ts-btn {
+    min-height: 44px;
+  }
+}
+
 /* ---------- Toasts ---------- */
 .toast-host {
   position: fixed;
   left: 50%;
   bottom: 22px;
   transform: translateX(-50%);
-  z-index: 200;
+  z-index: 1150;
   display: flex;
   flex-direction: column;
   gap: 8px;
   align-items: center;
   pointer-events: none;
+}
+
+:fullscreen .toast-host {
+  z-index: 1150;
 }
 
 .toast {
@@ -2040,7 +2052,7 @@ body,
 
 /* ---------- Reduced motion ---------- */
 @media (prefers-reduced-motion: reduce) {
-  * {
+  *, *::before, *::after {
     transition: none !important;
     animation: none !important;
   }
@@ -2168,11 +2180,7 @@ body,
 }
 
 .event-log-line[data-level="warn"] .event-log-message {
-  color: #e6b45c;
-}
-
-[data-theme="light"] .event-log-line[data-level="warn"] .event-log-message {
-  color: #8a5a00;
+  color: var(--warn);
 }
 
 .event-log-empty {
@@ -2880,36 +2888,22 @@ html.soft-keyboard-open .terminal-card .terminal-keyboard {
 /* Agent workspace shares the existing terminal; no second xterm or modal. */
 #agentButton[hidden] { display: none; }
 #agentButton {
-  --agent-button-from: rgba(104, 142, 228, 0.1);
-  --agent-button-to: rgba(157, 127, 214, 0.14);
-  --agent-button-ink: #d9d4f4;
-  --agent-button-film: rgba(255, 255, 255, 0.04);
-  --agent-button-edge: rgba(184, 172, 227, 0.3);
-  --agent-button-sheen: rgba(255, 255, 255, 0.16);
-  color: var(--agent-button-ink);
-  background: linear-gradient(135deg, var(--agent-button-from), var(--agent-button-to)) var(--agent-button-film);
-  border-color: var(--agent-button-edge);
-  box-shadow: inset 0 1px 0 var(--agent-button-sheen);
-  -webkit-backdrop-filter: blur(10px) saturate(120%);
-  backdrop-filter: blur(10px) saturate(120%);
+  color: var(--text);
+  background: var(--panel-2);
+  border-color: var(--line);
   font-weight: 600;
   letter-spacing: 0;
 }
-[data-theme="light"] #agentButton {
-  --agent-button-ink: #504571;
-  --agent-button-film: rgba(255, 255, 255, 0.36);
-  --agent-button-edge: rgba(121, 108, 171, 0.24);
-  --agent-button-sheen: rgba(255, 255, 255, 0.92);
-}
 #agentButton:hover {
-  --agent-button-from: rgba(104, 142, 228, 0.16);
-  --agent-button-to: rgba(157, 127, 214, 0.2);
-  border-color: rgba(143, 126, 201, 0.4);
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--panel-3);
 }
-#agentButton[aria-pressed="true"] {
-  --agent-button-from: rgba(104, 142, 228, 0.22);
-  --agent-button-to: rgba(157, 127, 214, 0.26);
-  border-color: rgba(143, 126, 201, 0.5);
+#agentButton[aria-pressed="true"],
+#agentButton[aria-pressed="true"]:hover {
+  color: var(--accent-ink);
+  background: var(--primary-fill);
+  border-color: var(--primary-fill);
 }
 .terminal-workspace { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .agent-panel[hidden], .agent-terminal-peek[hidden] { display: none; }
@@ -3195,7 +3189,7 @@ html:not(.settings-drawer-layout) :is(#drawerThemeButton, #drawerLangButton) { d
   box-shadow: var(--selection-copy-shadow);
   pointer-events: auto;
   touch-action: manipulation;
-  z-index: 71;
+  z-index: 46;
 }
 
 .terminal-selection-copy-below {

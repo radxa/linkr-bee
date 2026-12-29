@@ -722,3 +722,26 @@ test("a target change while a sensitive approval is open sends nothing", async (
     assert.equal(harness.accessoryCalls.scan, 0);
   }
 });
+
+test("resident agent runs serialInputReview for opaque commands, unfinished fragments, and passes sensitiveApproved on pending lines", async () => {
+  const harness = build();
+  const options = await completedOptions(harness);
+
+  // Opaque shell syntax (variable expansion + command separator) requires phone approval.
+  await options.device.execute({ text: "a=rm; $a -rf /tmp/x", appendEnter: true });
+  assert.equal(harness.approvals.length, 1);
+  assert.equal(harness.calls[0].options.sensitiveApproved, true);
+
+  // Unfinished fragment (appendEnter: false) requires phone approval.
+  await options.device.execute({ text: "r", appendEnter: false });
+  assert.equal(harness.approvals.length, 2);
+  assert.equal(harness.calls[1].options.sensitiveApproved, true);
+
+  // Continuing a pending line that joins into a destructive command requests
+  // approval and passes sensitiveApproved: true so device_executor does not
+  // deadlock waiting for a hidden in-app panel.
+  harness.baseDevice.pendingInputLine = () => "r";
+  await options.device.execute({ text: "m -rf /tmp/x", appendEnter: true });
+  assert.equal(harness.approvals.length, 3);
+  assert.equal(harness.calls[2].options.sensitiveApproved, true);
+});

@@ -237,14 +237,17 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
   banner.id = "mcpApproval";
   banner.className = "mcp-approval";
   banner.hidden = true;
+  banner.tabIndex = -1;
   banner.setAttribute("role", "alertdialog");
   banner.setAttribute("aria-live", "assertive");
+  banner.setAttribute("aria-labelledby", "mcpApprovalTitle");
+  banner.setAttribute("aria-describedby", "mcpApprovalTool mcpApprovalArgs mcpApprovalHint");
   banner.innerHTML = `
-    <p class="mcp-approval-title"></p>
-    <p class="mcp-approval-tool"></p>
+    <p id="mcpApprovalTitle" class="mcp-approval-title"></p>
+    <p id="mcpApprovalTool" class="mcp-approval-tool"></p>
     <p class="mcp-approval-args-label" data-mcp="approvalArgs"></p>
-    <pre class="mcp-approval-args"></pre>
-    <p class="field-hint" data-mcp="approvalHint"></p>
+    <pre id="mcpApprovalArgs" class="mcp-approval-args"></pre>
+    <p id="mcpApprovalHint" class="field-hint" data-mcp="approvalHint"></p>
     <div class="agent-actions">
       <button type="button" class="btn" data-mcp="approvalDeny"></button>
       <button type="button" class="btn btn-primary" data-mcp="approvalAllow"></button>
@@ -272,6 +275,30 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
   /* The banner normally lives in <body>; entering real fullscreen moves it
    * inside the fullscreen element, and hiding it puts it back. */
   let bannerOriginalParent = null;
+  let previousFocus = null;
+
+  banner.addEventListener("keydown", (event) => {
+    if (banner.hidden) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      pendingApproval?.settle(false, text("approvalDenied"));
+      return;
+    }
+    if (event.key === "Tab") {
+      const focusables = [bannerParts.deny, bannerParts.allow].filter((el) => el && !el.disabled);
+      if (!focusables.length) return;
+      const index = focusables.indexOf(document.activeElement);
+      event.preventDefault();
+      if (event.shiftKey) {
+        const prev = index <= 0 ? focusables.length - 1 : index - 1;
+        focusables[prev].focus({ preventScroll: true });
+      } else {
+        const next = index < 0 || index >= focusables.length - 1 ? 0 : index + 1;
+        focusables[next].focus({ preventScroll: true });
+      }
+    }
+  });
 
   function applyLabels() {
     section.querySelectorAll("[data-mcp]").forEach((node) => {
@@ -321,6 +348,9 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
     return elements.token.type === "text";
   }
 
+  let lastSnippet = null;
+  let lastAuditSignature = "";
+
   function render() {
     const lang = langIndex();
     section.hidden = false;
@@ -349,7 +379,10 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
     elements.token.value = state.token || "";
     elements.regenerate.disabled = busy || !state.running;
     const snippet = claudeConfigSnippet({ url: state.url || url, token: state.token || "" });
-    elements.snippet.textContent = snippet;
+    if (snippet !== lastSnippet) {
+      lastSnippet = snippet;
+      elements.snippet.textContent = snippet;
+    }
 
     if (!config.enabled) renderStatus(text("stopped"));
     else if (state.lastError) renderStatus(`${text("errorPrefix")}${state.lastError}`, true);
@@ -361,8 +394,11 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
     renderAudit(lang);
   }
 
-  function renderAudit() {
+  function renderAudit(lang) {
     const entries = host.getAudit?.() || [];
+    const signature = JSON.stringify([lang, entries.map((e) => [e.at, e.tool, e.outcome, e.message, e.remote])]);
+    if (signature === lastAuditSignature) return;
+    lastAuditSignature = signature;
     elements.auditList.textContent = "";
     if (!entries.length) {
       const empty = document.createElement("p");
@@ -551,9 +587,17 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
     bannerParts.tool.textContent = "";
     bannerParts.args.textContent = "";
     restoreBannerPlacement();
+    const target = previousFocus;
+    previousFocus = null;
+    if (target?.isConnected && typeof target.focus === "function") {
+      target.focus({ preventScroll: true });
+    }
   }
 
   function showBanner(request) {
+    if (!previousFocus && document.activeElement instanceof HTMLElement && !banner.contains(document.activeElement)) {
+      previousFocus = document.activeElement;
+    }
     bannerParts.title.textContent = text("approvalTitle");
     bannerParts.tool.textContent = toolText(request.tool);
     const redacted = redactToolArguments(request.tool, request.args || {});
@@ -564,7 +608,7 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
      * fallback class is handled by the CSS z-index. */
     placeBanner();
     banner.hidden = false;
-    bannerParts.allow.focus({ preventScroll: true });
+    bannerParts.deny.focus({ preventScroll: true });
   }
 
   /* The notification body never carries raw tool arguments: it names the tool

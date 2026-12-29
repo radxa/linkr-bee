@@ -1671,6 +1671,157 @@ static void heap_status_response(struct bt_conn *conn)
 }
 #endif
 
+/* Stack high-water marks. CONFIG_INIT_STACKS fills every stack with 0xaa when
+ * the thread is created, and k_thread_stack_space_get() counts the untouched
+ * bytes from the low end, so the worst case since boot is visible. Called on
+ * demand: walking every stack is cheap but not something @i? should do on
+ * every poll. Thread names become one token; unnamed threads stay "unnamed".
+ * Behind its own switch: the 0xaa fill has to happen when a thread is created,
+ * so this cannot be turned on at runtime. The option selects INIT_STACKS and
+ * depends on the thread monitors, so one symbol is the whole condition. */
+#if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_STACK_DIAGNOSTICS)
+/* Only the management worker owns these snapshots. A recycled bt_conn slot
+ * must not inherit an earlier session's cursor. Keep thread pointers out of
+ * the snapshot: threads can disappear between BLE requests. */
+struct stack_sample {
+	char name[24];
+	uint32_t used;
+	uint32_t total;
+};
+
+struct stack_snapshot {
+	struct stack_sample rows[64];
+	uint32_t session;
+	uint32_t cursor;
+	unsigned int count;
+	unsigned int next;
+	int error;
+};
+
+static struct stack_snapshot stack_snapshots[CONFIG_BT_MAX_CONN] LINKR_EXT_RAM_BSS;
+static uint32_t stack_cursor;
+
+static void stack_thread_name(char *out, size_t size,
+			      const struct k_thread *thread)
+{
+#if defined(CONFIG_THREAD_NAME)
+	const char *name = k_thread_name_get((k_tid_t)thread);
+#else
+	ARG_UNUSED(thread);
+	const char *name = NULL;
+#endif
+	size_t used = 0;
+
+	if (name == NULL || *name == '\0') {
+		name = "unnamed";
+	}
+	for (; *name != '\0' && used + 1 < size; name++) {
+		char ch = *name;
+
+		out[used++] = (ch <= ' ' || ch == '=') ? '_' : ch;
+	}
+	out[used] = '\0';
+}
+
+static void stack_report_thread(const struct k_thread *thread, void *user_data)
+{
+	struct stack_snapshot *snapshot = user_data;
+	size_t total = thread->stack_info.size;
+	size_t unused;
+
+	if (snapshot->error) {
+		return;
+	}
+	if (snapshot->count == ARRAY_SIZE(snapshot->rows)) {
+		snapshot->error = -E2BIG;
+		return;
+	}
+	snapshot->error = k_thread_stack_space_get(thread, &unused);
+	if (snapshot->error) {
+		return;
+	}
+	/* z_stack_space_get() skips the sentinel. */
+	if (IS_ENABLED(CONFIG_STACK_SENTINEL) && total >= 4) {
+		total -= 4;
+	}
+	struct stack_sample *row = &snapshot->rows[snapshot->count++];
+
+	stack_thread_name(row->name, sizeof(row->name), thread);
+	row->used = unused < total ? total - unused : 0;
+	row->total = total;
+}
+
+static void stack_diagnostics_response(struct bt_conn *conn, const char *arg)
+{
+	struct stack_snapshot *snapshot = &stack_snapshots[bt_conn_index(conn)];
+	uint32_t session = linkr_session_id(conn);
+	uint32_t cursor = 0;
+
+	while (*arg == ' ') {
+		arg++;
+	}
+	if (*arg) {
+		for (; *arg; arg++) {
+			unsigned int digit = (unsigned int)(*arg - '0');
+
+			if (digit > 9 || cursor > (UINT32_MAX - digit) / 10U) {
+				(void)send_control_response(conn, "ERR stacks cursor\r\n");
+				return;
+			}
+			cursor = cursor * 10U + digit;
+		}
+		if (!cursor || !session || session != snapshot->session ||
+		    cursor != snapshot->cursor) {
+			(void)send_control_response(conn, "ERR stacks cursor\r\n");
+			return;
+		}
+	} else {
+		snapshot->session = session;
+		snapshot->cursor = 0;
+		snapshot->count = 0;
+		snapshot->next = 0;
+		snapshot->error = 0;
+		/* Keep the thread list stable only while sampling. Format and
+		 * transmit the page after the kernel releases the monitor lock. */
+		k_thread_foreach(stack_report_thread, snapshot);
+		if (snapshot->error) {
+			(void)send_control_response(conn, "ERR stacks capture=%d\r\n",
+						    snapshot->error);
+			return;
+		}
+	}
+
+	while (snapshot->next < snapshot->count) {
+		const struct stack_sample *row = &snapshot->rows[snapshot->next];
+		char line[64];
+		int len = snprintk(line, sizeof(line), "@stack %s %u/%u\r\n",
+				   row->name, (unsigned int)row->used, (unsigned int)row->total);
+		size_t room = sizeof(mgmt_capture.data) - mgmt_capture.len;
+
+		/* Reserve the longest possible trailer, including its terminator. */
+		if ((size_t)len + sizeof("@stack more=4294967295\r\n") > room) {
+			if (++stack_cursor == 0) {
+				++stack_cursor;
+			}
+			snapshot->cursor = stack_cursor;
+			(void)send_control_response(conn, "@stack more=%u\r\n",
+						    (unsigned int)snapshot->cursor);
+			return;
+		}
+		(void)send_control_response(conn, "%s", line);
+		snapshot->next++;
+	}
+	snapshot->cursor = 0;
+	(void)send_control_response(conn, "@stack done\r\n");
+}
+#else
+static void stack_diagnostics_response(struct bt_conn *conn, const char *arg)
+{
+	ARG_UNUSED(arg);
+	(void)send_control_response(conn, "ERR stacks unsupported\r\n");
+}
+#endif
+
 static void diagnostic_counters(struct bt_conn *conn)
 {
 	/* Third drop point: BLE/WS RX -> UART. Its own group so the six web
@@ -1740,10 +1891,25 @@ static void diagnostics_response(struct bt_conn *conn)
 	(void)send_control_response(conn, "@info fw version=%s zephyr=%s\r\n",
 				    CONFIG_LINKR_BLE_BRIDGE_FIRMWARE_VERSION,
 				    KERNEL_VERSION_STRING);
-	(void)send_control_response(conn,
-				    "@info sys uptime_ms=%lld owner=%u links=%d security=%u\r\n",
-				    (long long)k_uptime_get(), 0U, ble_link_count(),
-				    (unsigned int)security);
+/* The PSRAM verdict rides on the system frame: it is boot health, and a
+	 * separate frame would eat the 512-byte management response budget that
+	 * @i? already spends on counters. "na" is true on every target without
+	 * PSRAM, so it is left out instead of spending bytes on the common case. */
+	const char *ext_ram = linkr_ext_ram_state_name();
+
+	if (strcmp(ext_ram, "na") != 0) {
+		(void)send_control_response(
+			conn,
+			"@info sys uptime_ms=%lld owner=%u links=%d security=%u ext_ram=%s\r\n",
+			(long long)k_uptime_get(), 0U, ble_link_count(),
+			(unsigned int)security, ext_ram);
+	} else {
+		(void)send_control_response(
+			conn,
+			"@info sys uptime_ms=%lld owner=%u links=%d security=%u\r\n",
+			(long long)k_uptime_get(), 0U, ble_link_count(),
+			(unsigned int)security);
+	}
 	(void)send_control_response(conn,
 				    "@info uart dropped=%u dropped_no_conn=%u buffer=%u/%u\r\n",
 				    dropped, dropped_no_conn, buffered, UART_RX_BUFFER_SIZE);
@@ -1807,7 +1973,8 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 		if (len == 2 && data[0] == '@' && data[1] == 'h') {
 			short_ch = 'h';
 		} else if (len >= 2 && data[0] == '@' &&
-			   (data[1] == 'c' || data[1] == 'i' || data[1] == 'u' || data[1] == 'w' ||
+			   (data[1] == 'c' || data[1] == 'i' || data[1] == 'k' ||
+			    data[1] == 'u' || data[1] == 'w' ||
 			    data[1] == 'd' || data[1] == 's' ||
 			    data[1] == 'a' || data[1] == 'n' ||
 			    data[1] == 'l' || data[1] == 'o' || data[1] == 'r' ||
@@ -1842,6 +2009,8 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 	bool readonly = !strcmp(body, "h") || !strcmp(body, "help") ||
 		!strcmp(body, "aux") ||
 		!strcmp(body, "i?") || !strcmp(body, "info?") ||
+		!strcmp(body, "k?") || !strcmp(body, "stacks?") ||
+		!strncmp(body, "k? ", 3) || !strncmp(body, "stacks? ", 8) ||
 		!strcmp(body, "i? ble") || !strcmp(body, "i? counters") ||
 		!strcmp(body, "u?") || !strcmp(body, "uart?") ||
 		!strcmp(body, "n?") || !strcmp(body, "name?") ||
@@ -1894,7 +2063,11 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 		// replaced by "response too large". `@linkr aux` carries the board
 		// half, so both fit.
 		(void)send_control_response(conn,
-					     "OK cmds: @linkr bonds?|@linkr bonds name <label>|@linkr bonds names?|@linkr bonds label <type>/<address> [<hex>|clear]|@linkr bonds remove <type>/<address> @c?|@c claim|@c release|@c yield <peer> @i? [ble|counters] @u?|@u=baud,data,par,stop,flow "
+					     "OK cmds: @linkr bonds?|@linkr bonds name <label>|@linkr bonds names?|@linkr bonds label <type>/<address> [<hex>|clear]|@linkr bonds remove <type>/<address> @c?|@c claim|@c release|@c yield <peer> @i? [ble|counters] "
+#if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_STACK_DIAGNOSTICS)
+					    "@k? "
+#endif
+					    "@u?|@u=baud,data,par,stop,flow "
 #if IS_ENABLED(CONFIG_LINKR_BLE_BRIDGE_BLE_NAME_FROM_MAC)
 					    "@n?|@n=<name>|@n default "
 #endif
@@ -1923,6 +2096,15 @@ static bool handle_control_command_complete(struct bt_conn *conn,
 	}
 
 	if (diagnostics_command(conn, body)) {
+		return true;
+	}
+	/* Stack high-water marks are a separate, on-demand command: @i? stays
+	 * short enough for one poll and its existing groups keep their shape.
+	 * `@k? <n>` continues after the `@stack more=<n>` marker of a full page. */
+	if ((!strncmp(body, "k?", 2) && (body[2] == '\0' || body[2] == ' ')) ||
+	    (!strncmp(body, "stacks?", 7) &&
+	     (body[7] == '\0' || body[7] == ' '))) {
+		stack_diagnostics_response(conn, body + (body[0] == 'k' ? 2 : 7));
 		return true;
 	}
 
@@ -2869,17 +3051,9 @@ int main(void)
 		return err;
 	}
 
-	/*
-	 * Verify that the PSRAM shared heap really starts past .ext_ram.bss.
-	 * Link-time checks cannot see this -- the pool is registered at the
-	 * mapped region start, which only clears the section when the
-	 * SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY option is enabled. Report and keep
-	 * going: a firmware that logs it is more useful than one that refuses to
-	 * boot, and the buffers are still intact until something allocates.
-	 */
+	/* Zephyr has already registered the PSRAM heap before main(). */
 	if (linkr_ext_ram_verify_heap() != 0) {
-		LOG_ERR("PSRAM heap placement is wrong; migrated buffers may be "
-			"corrupted at boot");
+		LOG_ERR("PSRAM heap diagnostic: %s", linkr_ext_ram_state_name());
 	}
 
 	/* Install sinks before init: saved credentials may complete quickly enough

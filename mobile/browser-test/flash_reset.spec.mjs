@@ -79,3 +79,69 @@ test("watchdog holds the selected device until cleanup, then allows a flash", as
   await expect(watchdog).toBeEnabled();
   expect(await page.evaluate(() => window.loaderStarts)).toBe(2);
 });
+
+test("unplugging the selected port never transfers reset or flash to another board", async ({ page }) => {
+  await page.addInitScript(() => {
+    const serial = new EventTarget();
+    const makePort = id => ({
+      getInfo: () => ({ usbVendorId: 0x303a, usbProductId: id }),
+      open: async () => { window.opened.push(id); throw Error("mock port"); },
+    });
+    const a = makePort(0x1001), b = makePort(0x1002);
+    let ports = [a, b];
+    window.opened = [];
+    window.choices = 0;
+    serial.requestPort = async () => { window.choices++; throw new DOMException("Cancelled", "NotFoundError"); };
+    serial.getPorts = async () => [...ports];
+    window.unplug = () => { ports = [b]; serial.dispatchEvent(new Event("disconnect")); };
+    Object.defineProperty(navigator, "serial", { value: serial });
+  });
+  await page.route("**/firmware/manifest.json?*", route => route.fulfill({ json: {
+    version: "test", boards: [{ slug: "linkr-bee-x1-0", name: "Bee X1.0", chip: "ESP32-C3" }],
+  } }));
+  await page.goto("/flash.html");
+  const select = page.locator("#portSelect");
+  await expect(page.locator("#watchdogButton")).toBeEnabled();
+  await page.evaluate(() => window.unplug());
+  await expect(select).toHaveValue("");
+  await expect(page.locator("#resetButton")).toBeDisabled();
+  await expect(page.locator("#watchdogButton")).toBeDisabled();
+  await page.locator("#refreshPortsButton").click();
+  await page.evaluate(() => navigator.serial.dispatchEvent(new Event("connect")));
+  await expect(select).toHaveValue("");
+  await page.locator("#connectButton").click();
+  await expect.poll(() => page.evaluate(() => window.choices)).toBe(1);
+  await expect(select).toHaveValue("");
+  await select.selectOption("0");
+  await page.locator("#resetButton").click();
+  expect(await page.evaluate(() => window.opened)).toEqual([0x1002]);
+});
+
+test("losing the selected board during download stops before opening a port", async ({ page }) => {
+  await page.addInitScript(() => {
+    const serial = new EventTarget();
+    const makePort = () => ({
+      getInfo: () => ({ usbVendorId: 0x303a, usbProductId: 0x1001 }),
+      open: async () => { window.openCount++; throw Error("unexpected open"); },
+    });
+    const a = makePort(), b = makePort();
+    let ports = [a, b];
+    window.openCount = 0;
+    window.unplug = () => { ports = [b]; serial.dispatchEvent(new Event("disconnect")); };
+    serial.getPorts = async () => [...ports];
+    Object.defineProperty(navigator, "serial", { value: serial });
+  });
+  await page.route("**/firmware/manifest.json?*", route => route.fulfill({ json: {
+    version: "test", boards: [{ slug: "linkr-bee-x1-0", name: "Bee X1.0", image_url: "./mock.bin" }],
+  } }));
+  await page.route("**/mock.bin", async route => {
+    await page.evaluate(() => window.unplug());
+    await expect(page.locator("#portSelect")).toHaveValue("");
+    await route.fulfill({ body: "test" });
+  });
+  await page.goto("/flash.html");
+  await expect(page.locator("#watchdogButton")).toBeEnabled();
+  await page.locator("#connectButton").click();
+  await expect(page.locator("#status")).toContainText("所选串口已断开");
+  expect(await page.evaluate(() => window.openCount)).toBe(0);
+});

@@ -366,3 +366,52 @@ test('a verify command stays inside the UART budget', () => {
   assert.ok(longest.length < MAX_VERIFY_COMMAND_BYTES, `a maximum-length path must still fit: ${longest.length}`);
   assert.throws(() => verifyServiceCommand({ unit: `a${'b'.repeat(1000)}` }), /unit name/);
 });
+
+test('process verification hides the literal pattern from sh -c argv and excludes $$', () => {
+  const command = verifyServiceCommand({ process: 'nginx-worker' });
+  assert.ok(!command.includes('nginx-worker'), 'literal pattern must not appear in sh -c argv');
+  assert.ok(command.includes('[ "$p" = "$$" ]'), 'current shell PID must be excluded');
+  const dir = tempDir('self-pid');
+  try {
+    // $PPID inside the stub is the outer `sh` PID (`$$`), which must be filtered out.
+    fakeTool(dir, 'pgrep', 'printf "%s\\n" "$PPID"');
+    const parsed = parseServiceResult(sh(command, withStubs(dir)).stdout, { process: 'nginx-worker', expect: 'absent' });
+    assert.equal(parsed.status, 'match');
+    assert.deepEqual(parsed.observed.pids, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a new check never inherits completion, measurements or errors from a previous check', () => {
+  const oldFile = 'LINKR_VERIFY:path=/old\nLINKR_VERIFY:file\nLINKR_VERIFY:bytes=42\nLINKR_VERIFY:done\n';
+  const oldProcess = 'LINKR_VERIFY:subject=process:alpha\nLINKR_VERIFY:process-begin\n531\nLINKR_VERIFY:process-end\nLINKR_VERIFY:done\n';
+  const file = parseVerifyResult(oldFile + 'LINKR_VERIFY:path=/new\n', { path: '/new', bytes: 42 });
+  const process = parseServiceResult(oldProcess + 'LINKR_VERIFY:subject=process:beta\n', { process: 'beta' });
+  for (const result of [file, process]) {
+    assert.equal(result.complete, false);
+    assert.equal(result.status, 'indeterminate');
+  }
+  assert.equal(parseVerifyResult(oldFile + oldProcess, { path: '/old', bytes: 42 }).status, 'indeterminate');
+  assert.equal(parseServiceResult(oldProcess + oldFile, { process: 'alpha' }).status, 'indeterminate');
+  const unsupported = 'LINKR_VERIFY:subject=process:alpha\nLINKR_VERIFY:unsupported=no-pgrep\nLINKR_VERIFY:done\n';
+  assert.equal(parseServiceResult(unsupported + oldProcess, { process: 'alpha' }).status, 'match');
+  assert.equal(parseVerifyResult(oldFile + 'LINKR_VERIFY:bytes=10', { path: '/old', bytes: 42 }).status, 'match');
+});
+
+test('parseServiceResult picks the latest verification block over stale earlier output', () => {
+  const combined = [
+    'LINKR_VERIFY:subject=process:nginx',
+    'LINKR_VERIFY:process-begin',
+    '1234',
+    'LINKR_VERIFY:process-end',
+    'LINKR_VERIFY:done',
+    'LINKR_VERIFY:subject=process:nginx',
+    'LINKR_VERIFY:process-begin',
+    'LINKR_VERIFY:process-end',
+    'LINKR_VERIFY:done',
+  ].join('\n');
+  const parsed = parseServiceResult(combined, { process: 'nginx', expect: 'absent' });
+  assert.equal(parsed.status, 'match');
+  assert.deepEqual(parsed.observed.pids, []);
+});

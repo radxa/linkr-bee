@@ -1,4 +1,5 @@
 import { SHELL_FUNCTION, shellIntegrationCommand, shellQuote } from "./shell_integration.js";
+import { randomUuid } from "./random_uuid.js";
 import { createInputLineTracker, requiresInputApproval, serialInputReview } from "./agent_execution_policy.js";
 import { parseDeviceProfile } from "./device_profile.js";
 import { inspectSerialConsole } from "./serial_console.js";
@@ -20,7 +21,8 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
   let modeExpiresAt = 0;
   let modeTimer = null;
   let nextId = 0;
-  const executorId = crypto.randomUUID();
+  // The manual terminal can start even if the WebView lacks Web Crypto.
+  let executorId;
   let active = null;
   const records = [];
   let profile = null;
@@ -227,7 +229,10 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
           }
           if (record.download) record.download.status = record.exitCode === 0 && record.download.sha256 && Number.isFinite(record.download.bytes) ? "saved" : "failed-or-unverified";
           if (record.profileProbe && record.exitCode === 0) {
-            const data = parseDeviceProfile(record.evidence);
+            const profileText = Number.isInteger(record.logStart)
+              ? (readLog({ after: record.logStart, limit: 16000 }).text || record.evidence)
+              : record.evidence;
+            const data = parseDeviceProfile(profileText);
             if (data) profile = {...data, sessionId:record.sessionId, cursor:record.observedEnd};
           }
           record.completedAt = new Date().toISOString();
@@ -270,7 +275,7 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
     enableShellIntegration(signal) {
       if (!readExecutionEvents) throw new Error("This client cannot read shell integration markers.");
       if (active || needsObservation()) throw new Error("Finish or stop observing the current execution before enabling shell integration.");
-      const nonce = crypto.randomUUID().replaceAll("-", "");
+      const nonce = randomUuid().replaceAll("-", "");
       return api.execute({text:shellIntegrationCommand(nonce), appendEnter:true}, signal, {userApproved:true, shellSetup:nonce});
     },
     disableShellIntegration() { shellIntegration = null; },
@@ -294,18 +299,22 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
     },
     getStatus() {
       const status = getStatus();
-      if (profile) {
-        const recent = readLog({after:profile.cursor,limit:4000});
-        profile.stale ||= !status.connected || status.sessionId !== profile.sessionId || Date.now()-profile.observedAt > 900000 ||
-          /(?:^|\n)(?:Linux version |U-Boot |.* login:)/.test(recent.text || '') || recent.truncated;
-        profile.cursor = recent.cursor ?? profile.cursor;
-      }
+      const now = Date.now();
+      const freshItems = [];
+      if (profile && !profile.stale) freshItems.push({ item: profile, ttl: 900000 });
       for (const capability of Object.values(toolCapabilities)) {
-        const recent = readLog({after:capability.cursor,limit:4000});
-        capability.stale ||= !status.connected || status.sessionId !== capability.sessionId ||
-          Date.now()-capability.observedAt > 300000 || recent.truncated ||
-          /(?:^|\n)(?:Linux version |U-Boot |.* login:)/.test(recent.text || '');
-        capability.cursor = recent.cursor ?? capability.cursor;
+        if (!capability.stale) freshItems.push({ item: capability, ttl: 300000 });
+      }
+      if (freshItems.length) {
+        const minCursor = Math.min(...freshItems.map(({ item }) => item.cursor));
+        const recent = readLog({ after: minCursor, limit: 4000 });
+        const rebooted = /(?:^|\n)(?:Linux version |U-Boot |.* login:)/.test(recent.text || "") || recent.truncated;
+        const nextCursor = recent.cursor;
+        for (const { item, ttl } of freshItems) {
+          item.stale ||= !status.connected || status.sessionId !== item.sessionId ||
+            now - item.observedAt > ttl || rebooted;
+          if (nextCursor !== undefined) item.cursor = nextCursor;
+        }
       }
       return { ...status, shellIntegration:shellStatus(), executionMode: mode, executionModeExpiresAt: mode === "full-auto" ? modeExpiresAt : 0,
         console: consoleState(), profile, toolCapabilities:structuredClone(toolCapabilities) };
@@ -383,6 +392,7 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
       }
       // Hash the requested operation before wrapping it with a fresh exit token.
       // A reloaded executor can reuse serial-1; executorId prevents false matches.
+      executorId ??= randomUuid();
       const requestedInput = {text:args.text, appendEnter:args.appendEnter};
       /* Commands this app builds itself (its probes, the verification,
        * file-read and download builders, and the shell handshake) are constants,
@@ -412,7 +422,7 @@ export function createDeviceExecutor({ getStatus, readLog, prepareInput, sendInp
           completionToken = `LINKR_OSC_${nonce}_${sequence}`;
           if (!shellSetup) args = {text:`${SHELL_FUNCTION} ${shellQuote(args.text)}`, appendEnter:true};
         } else {
-          completionToken = `LINKR_EXIT_${crypto.randomUUID().replaceAll("-", "")}`;
+          completionToken = `LINKR_EXIT_${randomUuid().replaceAll("-", "")}`;
           args = {text:`sh -c ${shellQuote(args.text)}; printf '\\n%s:%s\\n' '${completionToken}' "$?"`, appendEnter:true};
         }
         if (args.text.length > 2048) throw new Error("Tracked command is too long after shell quoting.");

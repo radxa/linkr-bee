@@ -135,3 +135,100 @@ test("landscape settings keep an editable field and save controls above the IME"
   await expect.poll(() => page.locator("#agentSettingsSave").evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(230);
   await expect(page.locator("#drawerClose")).toBeVisible();
 });
+
+async function visibleFavorites(page) {
+  return page.locator(".terminal-key-scroll").evaluate(strip => {
+    const left = strip.getBoundingClientRect().left;
+    const right = left + strip.clientWidth;
+    return [...strip.querySelectorAll("[data-favorite-key]")].filter(button => {
+      const box = button.getBoundingClientRect();
+      return box.width >= 44 && box.height >= 44 && box.left >= left - 1 && box.right <= right + 1;
+    }).map(button => button.textContent.trim() || button.id).sort();
+  });
+}
+
+for (const width of [320, 338, 360, 390, 430]) {
+  test(`phone ${width} opens More with the same eight favorites fully visible`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openTerminal(page);
+    const favorites = await visibleFavorites(page);
+    expect(favorites).toHaveLength(8);
+    const toggle = page.locator("#terminalKeysToggle");
+    await toggle.tap();
+    expect(await visibleFavorites(page)).toEqual(favorites);
+    await page.locator(".terminal-navigation").scrollIntoViewIfNeeded();
+    await toggle.tap();
+    await toggle.tap();
+    expect(await visibleFavorites(page)).toEqual(favorites);
+    expect(await page.evaluate(() => window.sent)).toEqual([]);
+  });
+}
+
+test("custom navigation favorites keep one choice and send one sequence per tap", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("linkr-terminal-favorite-keys",
+    JSON.stringify(["keyboard", "Escape", "Tab", "modifier:ctrl", "paste", "Enter", "ArrowRight", "modifier:alt"])));
+  await openTerminal(page);
+  const favorites = await visibleFavorites(page);
+  expect(favorites).toContain("→");
+  await page.locator("#terminalKeysToggle").tap();
+  expect(await visibleFavorites(page)).toEqual(favorites);
+  await expect(page.locator('#terminalKeyPreferences input[value="ArrowRight"]')).toHaveCount(1);
+  await page.locator('[data-navigation-shortcut="ArrowRight"]').tap();
+  await page.locator('.terminal-navigation [data-terminal-key="ArrowRight"]').tap();
+  await expect.poll(() => page.evaluate(() => window.sent)).toEqual([[27, 91, 67], [27, 91, 67]]);
+});
+
+async function keyRects(page) {
+  return page.evaluate(() => {
+    const keys = ["Home", "End", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"];
+    const result = {};
+    for (const key of keys) {
+      const el = document.querySelector(`[data-terminal-key="${key}"]`);
+      const box = el.getBoundingClientRect();
+      result[key] = { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width, height: box.height };
+    }
+    return result;
+  });
+}
+
+for (const viewport of [{ width: 1024, height: 640 }, { width: 1440, height: 900 }]) {
+  test(`wide ${viewport.width}x${viewport.height} shows arrow keys in up-down-left-right order on one row`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await openTerminal(page);
+    const rects = await keyRects(page);
+    expect(Math.abs(rects.ArrowDown.top - rects.ArrowUp.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rects.ArrowLeft.top - rects.ArrowUp.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rects.ArrowRight.top - rects.ArrowUp.top)).toBeLessThanOrEqual(1);
+    expect(rects.ArrowUp.left).toBeLessThan(rects.ArrowDown.left);
+    expect(rects.ArrowDown.left).toBeLessThan(rects.ArrowLeft.left);
+    expect(rects.ArrowLeft.left).toBeLessThan(rects.ArrowRight.left);
+  });
+}
+
+for (const viewport of [{ width: 640, height: 1024 }, { width: 390, height: 844 }]) {
+  test(`portrait ${viewport.width}x${viewport.height} expanded keys form an inverted-T arrow cluster`, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await openTerminal(page);
+    await page.locator("#terminalKeysToggle").tap();
+    await page.locator(".terminal-navigation").scrollIntoViewIfNeeded();
+    const rects = await keyRects(page);
+    // Row 2: left, down, right
+    expect(Math.abs(rects.ArrowLeft.top - rects.ArrowDown.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rects.ArrowRight.top - rects.ArrowDown.top)).toBeLessThanOrEqual(1);
+    expect(rects.ArrowLeft.left).toBeLessThan(rects.ArrowDown.left);
+    expect(rects.ArrowDown.left).toBeLessThan(rects.ArrowRight.left);
+    // Row 1: home, up, end; up directly above down in the same column
+    expect(Math.abs(rects.Home.top - rects.ArrowUp.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rects.End.top - rects.ArrowUp.top)).toBeLessThanOrEqual(1);
+    expect(rects.Home.left).toBeLessThan(rects.ArrowUp.left);
+    expect(rects.ArrowUp.left).toBeLessThan(rects.End.left);
+    expect(rects.ArrowUp.bottom).toBeLessThanOrEqual(rects.ArrowDown.top + 1);
+    expect(Math.abs(rects.ArrowUp.left - rects.ArrowDown.left)).toBeLessThanOrEqual(1);
+    expect(Math.abs(rects.ArrowUp.right - rects.ArrowDown.right)).toBeLessThanOrEqual(1);
+    // Touch target size >= 44px
+    for (const [name, box] of Object.entries(rects)) {
+      expect(box.width, `${name} width`).toBeGreaterThanOrEqual(44);
+      expect(box.height, `${name} height`).toBeGreaterThanOrEqual(44);
+    }
+  });
+}

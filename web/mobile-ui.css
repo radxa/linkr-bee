@@ -2,7 +2,8 @@
 :root { --mobile-control-surface: #111822; }
 [data-theme="light"] { --mobile-control-surface: #fff; }
 .terminal-keys-toggle,
-.terminal-keys-customize { display: none; }
+.terminal-keys-customize,
+.terminal-key-scroll button[data-navigation-shortcut] { display: none; }
 
 .agent-advanced-settings {
   margin: 14px 0;
@@ -140,8 +141,83 @@
   .keys-expanded .terminal-key-scroll {
     display: grid;
     grid-template-rows: repeat(2, 48px);
-    grid-auto-flow: column;
+    grid-auto-flow: column dense;
     grid-auto-columns: max-content;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation {
+    display: grid;
+    grid-row: 1 / span 2;
+    grid-template-columns: repeat(3, minmax(48px, 1fr));
+    grid-template-rows: repeat(2, 48px);
+    gap: 5px;
+    padding: 0;
+    align-self: stretch;
+    order: 50;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation button {
+    order: 0;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="Home"] {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="ArrowUp"] {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="End"] {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="ArrowLeft"] {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="ArrowDown"] {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .keys-expanded .terminal-key-scroll .terminal-navigation [data-terminal-key="ArrowRight"] {
+    grid-column: 3;
+    grid-row: 2;
+  }
+  /* Below 520px the six other defaults and the entire navigation block
+   * do not reliably fit beside Ctrl-C and Less. Keep the favorite slots
+   * on the first screen, with the full inverted T further along the strip. */
+  @media (max-width: 520px) {
+    .keys-expanded .terminal-key-scroll {
+      container-type: inline-size;
+      --favorite-width: calc((100cqi - 12px) / 4);
+      gap: 4px;
+      padding-right: 0;
+      border-right: 0;
+    }
+    .keys-expanded .terminal-key-scroll [data-navigation-shortcut][data-favorite-key] {
+      display: inline-flex;
+    }
+    .keys-expanded .terminal-key-scroll .terminal-navigation { order: 100; }
+    .keys-expanded .terminal-key-scroll > [data-favorite-key],
+    .keys-expanded .terminal-key-scroll .terminal-key-group:not(.terminal-navigation) [data-favorite-key] {
+      min-width: clamp(44px, var(--favorite-width), 64px);
+      padding-inline: 2px;
+    }
+  }
+  @media (max-width: 340px) {
+    .keys-expanded .terminal-key-scroll {
+      --favorite-width: calc((100cqi - 8px) / 3);
+      grid-template-rows: repeat(3, 48px);
+    }
+    .keys-expanded .terminal-key-scroll .terminal-navigation {
+      grid-row: 1 / span 3;
+      align-self: center;
+    }
+  }
+  @media (max-width: 380px) {
+    .keys-expanded .terminal-key-scroll .terminal-navigation {
+      grid-template-columns: repeat(3, minmax(44px, 1fr));
+    }
   }
   .terminal-card .terminal-input-hint { display: none; }
   .agent-advanced-settings > summary { min-height: 48px; box-sizing: border-box; }
@@ -207,7 +283,8 @@
 .mcp-settings-body > * { min-width: 0; max-width: 100%; }
 .mcp-settings .field { margin-bottom: 0; }
 /* The no-confirmation access mode is a security decision: make it visibly red. */
-.mcp-settings select.is-danger { color: var(--danger); border-color: var(--danger); }
+.mcp-settings select.is-danger,
+.mcp-settings .select-trigger.is-danger { color: var(--danger); border-color: var(--danger); }
 .mcp-settings .password-row { display: flex; align-items: center; gap: 6px; }
 .mcp-settings .password-row input { flex: 1 1 auto; min-width: 0; }
 .mcp-settings .password-row .btn { flex: 0 0 auto; }

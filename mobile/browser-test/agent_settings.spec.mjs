@@ -351,6 +351,37 @@ test("the model list is read from the service after the address and key are in",
   await expect(page.locator("#agentSettingsStatus")).toContainText(/已保存|saved/);
 });
 
+test("editing a pending model request unlocks discovery and import, ignoring old results", async ({ page }) => {
+  await openSettings(page);
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  await page.route("https://models.test/*/models", async route => {
+    const headers = { "access-control-allow-origin": "*", "access-control-allow-headers": "*" };
+    if (route.request().method() === "OPTIONS") return route.fulfill({ status: 204, headers });
+    const old = route.request().url().includes("/old/");
+    if (old) await delayed;
+    await route.fulfill({ headers, json: { data: [{ id: old ? "old" : "current" }] } });
+  });
+  const button = page.locator("#agentModelFetch");
+  const importer = page.locator("#cliproxyConnect");
+  await page.locator("#agentEndpoint").fill("https://models.test/old");
+  const pending = page.waitForRequest("https://models.test/old/models");
+  await button.tap();
+  await pending;
+  await expect(button).toBeDisabled();
+  await expect(importer).toBeDisabled();
+  await page.locator("#agentEndpoint").fill("https://models.test/new");
+  await expect(button).toBeEnabled();
+  await expect(importer).toBeEnabled();
+  await button.tap();
+  release();
+  const options = page.locator("#agentModelOptions option");
+  await expect(options).toHaveAttribute("value", "current");
+  await page.locator("#agentAdvancedSettings > summary").tap();
+  await page.locator("#agentHeaders").fill("X-Test: new");
+  await expect(options).toHaveCount(0);
+});
+
 test("a refused model list is reported and leaves the model field editable", async ({ page }) => {
   await openSettings(page);
   await page.route("https://models.test/v1/models", (route) => route.fulfill({

@@ -110,7 +110,7 @@ export function parseAiconfPayload(text) {
     contextWindow: Number(record.contextWindow) || 0,
     maxTokens: Number(record.maxTokens) || 0,
     apiKey: typeof record.apiKey === "string" ? record.apiKey : "",
-    headers: record.headers && typeof record.headers === "object" ? record.headers : {},
+    headers: record.headers && typeof record.headers === "object" && !Array.isArray(record.headers) ? record.headers : {},
     hasSecrets: Boolean(record.apiKey) || Object.keys(record.headers || {}).length > 0,
   };
 }
