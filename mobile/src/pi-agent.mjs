@@ -1014,12 +1014,20 @@ export function createSerialAgent({ config, device, onEvent, stream = null, webR
     ["authorization", "x-api-key", "x-goog-api-key"].includes(key.toLowerCase()));
   const resolvedApiKey = config.apiKey || (provider === "openai-completions" && !hasAuthHeader ? "keyless" : undefined);
 
+  // The Anthropic SDK appends /v1/messages. Keep the configured versioned
+  // endpoint for model discovery and pass just the gateway prefix to Pi.
+  let baseUrl = config.endpoint;
+  if (provider === "anthropic-messages") {
+    const { origin, pathname } = new URL(baseUrl);
+    baseUrl = origin + pathname.replace(/\/v1(?:\/messages)?$/, "").replace(/\/$/, "");
+  }
+
   const agent = new Agent({
     initialState: {
       systemPrompt: buildSystemPrompt(),
       model: {
         id: config.model, name: config.model, provider: "linkr-custom",
-        api: provider, baseUrl: config.endpoint,
+        api: provider, baseUrl,
         // Vision stays off: the app has no way to attach an image yet, and a
         // model that advertises an input it never receives wastes context.
         reasoning: effectiveReasoning !== "off", input: ["text"],

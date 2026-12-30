@@ -948,3 +948,26 @@ test("Anthropic maxTokens <= 1024 disables reasoning and OpenAI omits forced max
   await openAiAgent.prompt("hi");
   assert.equal(capturedOpenAiModel.compat?.maxTokensField, undefined);
 });
+
+test("Anthropic requests use one /v1/messages suffix and preserve gateway prefixes", async (t) => {
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async input => {
+    paths.push(new URL(input.url ?? input).pathname);
+    // Stop at the HTTP boundary without a live provider or a retry.
+    return Response.json({ type: "error", error: { type: "invalid_request_error", message: "test response" } }, { status: 400 });
+  });
+  for (const [path, expected] of [
+    ["/v1", "/v1/messages"],
+    ["/", "/v1/messages"],
+    ["/gateway", "/gateway/v1/messages"],
+    ["/gateway/v1/", "/gateway/v1/messages"],
+    ["/gateway/v1/messages", "/gateway/v1/messages"],
+  ]) {
+    const agent = makeAgent({
+      config: { ...config, provider: "anthropic-messages", endpoint: "https://model.invalid" + path },
+      getStatus: () => status,
+    });
+    await assert.rejects(agent.prompt("hi"), /test response/);
+    assert.deepEqual(paths.splice(0), [expected], path);
+  }
+});

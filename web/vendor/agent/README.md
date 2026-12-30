@@ -26,10 +26,9 @@ The Vite (Capacitor) and ArkWeb builds do not use this bundle: they alias
 
 ## Notes
 
-- The bundle is fetched only when a question is asked, so the terminal keeps its
-  original load time. All three provider adapters are included, which is why the
-  artifact is 1241 KiB minified (307 KiB gzip) where an OpenAI-only bundle was
-  488 KiB. The Vite and ArkWeb builds code-split it out of the initial download.
+- The static terminal loads all three provider adapters on demand in a single
+  bundle (about 1.35 MiB minified, 340 KiB gzip). The Capacitor build loads the
+  agent in a separate chunk. ArkWeb inlines it in the local HTML entry point.
 - Browser requests to the model endpoint are subject to CORS. Most hosted
   providers and local model servers (Ollama, LM Studio, llama.cpp) answer a
   browser origin directly; Anthropic needs the

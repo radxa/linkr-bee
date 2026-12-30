@@ -3,10 +3,10 @@
   "esbuild": "0.28.2",
   "packages": {
     "@anthropic-ai/sdk": "0.129.0",
-    "@earendil-works/pi-agent-core": "1.8.0",
-    "@earendil-works/pi-ai": "1.8.0",
-    "@earendil-works/pi-schema": "1.8.0",
-    "@earendil-works/pi-telemetry": "1.8.0",
+    "@earendil-works/pi-agent-core": "1.12.0",
+    "@earendil-works/pi-ai": "1.12.0",
+    "@earendil-works/pi-schema": "1.12.0",
+    "@earendil-works/pi-telemetry": "1.12.0",
     "@google/genai": "3.6.1",
     "@stablelib/base64": "1.0.1",
     "@stablelib/binary": "1.0.1",
@@ -42,8 +42,8 @@
     "web/random_uuid.js": "c939c33f24bff414f560c268f29c9358adaab656a8a7a227f6272b7bec819dde",
     "web/agent_tasks.js": "991474ce5e3703c5a34b7162e623c2aed2eab3c00e3b523fdbf8f19449858594",
     "web/agent_task_state.js": "1e20f945cb922adee730926702670d751b8f3cc01772a862cd51992bd1c2a296",
-    "mobile/src/pi-agent.mjs": "da74b4861257a227d5fc2d05f63526788ed7c7fa6d1d7715fc6b4b2864579e81",
+    "mobile/src/pi-agent.mjs": "22b2c33eba70fbcbebecd7cad7145afc9bf60942d42914b3e45c2438eb9bae24",
     "mobile/src/agent-runtime.mjs": "ab508721b5ca41d8d793cbba1f247a89741fae6af802fd92df6ff519c0086b84"
   },
-  "sha256": "69737b0d46ff9c664f867aeb6179cb52110ccb5124ed3bd77f18835811461fc1"
+  "sha256": "fee8fab27af6a37025856bbccc443834c2231098646fb428a1124bcc8504fd44"
 }

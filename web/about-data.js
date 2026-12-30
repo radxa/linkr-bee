@@ -25,37 +25,37 @@ export const ABOUT_DATA = {
       "components": [
         {
           "name": "@capacitor-community/bluetooth-le",
-          "version": "8.3.0",
+          "version": "8.4.0",
           "license": "MIT",
           "url": "https://github.com/capacitor-community/bluetooth-le"
         },
         {
           "name": "@capacitor/android",
-          "version": "8.5.1",
+          "version": "8.7.2",
           "license": "MIT",
           "url": "https://github.com/ionic-team/capacitor"
         },
         {
           "name": "@capacitor/core",
-          "version": "8.5.1",
+          "version": "8.7.2",
           "license": "MIT",
           "url": "https://github.com/ionic-team/capacitor"
         },
         {
           "name": "@capacitor/ios",
-          "version": "8.5.1",
+          "version": "8.7.2",
           "license": "MIT",
           "url": "https://github.com/ionic-team/capacitor"
         },
         {
           "name": "dompurify",
-          "version": "3.4.15",
+          "version": "3.5.2",
           "license": "(MPL-2.0 OR Apache-2.0)",
           "url": "https://github.com/cure53/DOMPurify"
         },
         {
           "name": "marked",
-          "version": "18.0.12",
+          "version": "18.4.5",
           "license": "MIT",
           "url": "https://github.com/markedjs/marked"
         },
@@ -73,19 +73,19 @@ export const ABOUT_DATA = {
         },
         {
           "name": "@earendil-works/pi-agent-core",
-          "version": "1.8.0",
+          "version": "1.12.0",
           "license": "MIT",
           "url": "https://github.com/earendil-works/pi"
         },
         {
           "name": "@earendil-works/pi-ai",
-          "version": "1.8.0",
+          "version": "1.12.0",
           "license": "MIT",
           "url": "https://github.com/earendil-works/pi"
         },
         {
           "name": "@earendil-works/pi-schema",
-          "version": "1.8.0",
+          "version": "1.12.0",
           "license": "MIT",
           "url": "https://github.com/earendil-works/pi"
         },
@@ -97,7 +97,7 @@ export const ABOUT_DATA = {
         },
         {
           "name": "@earendil-works/pi-telemetry",
-          "version": "1.8.0",
+          "version": "1.12.0",
           "license": "MIT",
           "url": "https://github.com/earendil-works/pi"
         },

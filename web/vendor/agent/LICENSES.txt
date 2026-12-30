@@ -8,15 +8,15 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-===== @earendil-works/pi-agent-core 1.8.0 (MIT) =====
+===== @earendil-works/pi-agent-core 1.12.0 (MIT) =====
 
 This package declares the license above but ships no license file.
 
-===== @earendil-works/pi-ai 1.8.0 (MIT) =====
+===== @earendil-works/pi-ai 1.12.0 (MIT) =====
 
 This package declares the license above but ships no license file.
 
-===== @earendil-works/pi-schema 1.8.0 (MIT) =====
+===== @earendil-works/pi-schema 1.12.0 (MIT) =====
 
 This package declares the license above but ships no license file.
 
@@ -46,7 +46,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
-===== @earendil-works/pi-telemetry 1.8.0 (MIT) =====
+===== @earendil-works/pi-telemetry 1.12.0 (MIT) =====
 
 This package declares the license above but ships no license file.
 

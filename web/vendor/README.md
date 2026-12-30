@@ -2,10 +2,11 @@
 
 - `@xterm/xterm` 6.0.0: `xterm/xterm.js`, `xterm/xterm.css`
 - `@xterm/addon-fit` 0.11.0: `addon-fit/addon-fit.js`
-- `marked` 18.0.12: `marked/marked.esm.js` (MIT)
-- `dompurify` 3.4.15: `dompurify/purify.es.mjs` (Apache-2.0 OR MPL-2.0)
-- `@earendil-works/pi-ai` + `pi-agent-core` 1.3.0 and dependencies:
-  `agent/agent-runtime.js` (built, not copied — see `agent/README.md`)
+- `marked` 18.4.5: `marked/marked.esm.js` (MIT)
+- `dompurify` 3.5.2: `dompurify/purify.es.mjs` (Apache-2.0 OR MPL-2.0)
+- `@earendil-works/pi-agent-core`, `pi-ai`, `pi-schema` and dependencies:
+  `agent/agent-runtime.js` (see [package versions](agent/BUILD.json) and
+  [build instructions](agent/README.md))
 
 The files are copied unchanged from their npm packages so the terminal works
 without internet access. Each package's license is stored beside its files.
