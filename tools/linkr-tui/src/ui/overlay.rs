@@ -278,7 +278,12 @@ fn paint_dialog(frame: &mut Frame, app: &App, dialog: &dialogs::Dialog, area: Re
     // body has been scrolled.
     let body_height = inner.height.saturating_sub(1) as usize;
     let mut lines = dialogs::lines(dialog, app, inner.width, body_height);
-    lines.push(dialogs::legend(dialog, app.lang, &theme));
+    lines.push(dialogs::legend_for_width(
+        dialog,
+        app.lang,
+        &theme,
+        inner.width as usize,
+    ));
     frame.render_widget(Paragraph::new(lines).style(theme.card()), inner);
 
     // The bar rides the box's own right border rather than the body's last
@@ -322,7 +327,12 @@ fn paint_palette(frame: &mut Frame, app: &App, state: &palette::PaletteState, ar
 
     let mut lines = palette::lines_in(state, app.lang, visible, &theme);
     lines.push(Line::default());
-    lines.push(palette::legend(app.lang, &theme, state.level));
+    lines.push(palette::legend_for_width(
+        app.lang,
+        &theme,
+        state.level,
+        inner.width as usize,
+    ));
     frame.render_widget(Paragraph::new(lines).style(theme.card()), inner);
 
     // The list's own scrollbar, on the rows the list actually occupies: the

@@ -81,6 +81,17 @@ export function displayWidth(text) {
   return width;
 }
 
+/** Fit complete labels in priority order, including the separator cells. */
+export function panelLine(width, labels) {
+  let line = '';
+  for (const label of labels) {
+    if (!label) continue;
+    const next = line ? `${line} · ${label}` : label;
+    if (displayWidth(next) <= width) line = next;
+  }
+  return line;
+}
+
 /**
  * Return the index just past the escape sequence starting at `index`, or -1
  * when the text ends inside one (the caller decides whether to drop or carry

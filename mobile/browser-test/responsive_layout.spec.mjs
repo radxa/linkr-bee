@@ -1,5 +1,58 @@
 import { test, expect } from "@playwright/test";
 
+for (const [width, touch] of [[320, true], [834, true], [1280, false]]) {
+  test.describe(`settings at ${width}px`, () => {
+    test.use({ viewport: { width, height: 800 }, hasTouch: touch, isMobile: touch, reducedMotion: "reduce" });
+
+    test("switching sections resets the shared scroll and keeps fields aligned", async ({ page }) => {
+      await page.addInitScript(() => localStorage.setItem("linkr-lang", "en"));
+      await page.goto("/?demo=board");
+      const controls = page.locator("#controlsPanel");
+      const box = (selector) => page.locator(selector).boundingBox();
+      const switchTo = async (name) => {
+        await page.locator(`[${touch ? "data-settings-target" : "data-rail-target"}="${name}"]`).click();
+        await expect(controls).toHaveAttribute("data-settings-active", name);
+        await expect.poll(() => controls.evaluate((el) => el.scrollTop)).toBe(0);
+      };
+      await expect(page.locator("#boardLedStatus")).toContainText("001830");
+      const title = await box("#boardLedCard > .card-title");
+      const toggleButton = await box("#boardLedCard .card-toggle");
+      expect(toggleButton.width).toBeGreaterThanOrEqual(44);
+      expect(toggleButton.height).toBeGreaterThanOrEqual(44);
+      expect(toggleButton.y).toBeGreaterThanOrEqual(title.y);
+      expect(toggleButton.y + toggleButton.height).toBeLessThanOrEqual(title.y + title.height);
+      const pulse = await box("#boardOptoPulse");
+      const duration = await box("#boardOptoPulseMs");
+      expect(pulse.y + pulse.height).toBeCloseTo(duration.y + duration.height, 0);
+      await controls.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      expect(await controls.evaluate((el) => el.scrollTop)).toBeGreaterThan(100);
+      await switchTo("connection");
+      const actionHeights = await page.locator(".btn-grid:has(> #switchDeviceButton) > button:visible")
+        .evaluateAll((buttons) => buttons.map((button) => button.offsetHeight));
+      expect(actionHeights).toEqual(Array(6).fill(touch ? 44 : 36));
+      const diagnostics = await box("#diagnosticsPanel");
+      const summary = await box("#diagnosticsPanel > summary");
+      expect(summary.x - diagnostics.x).toBeLessThanOrEqual(2);
+      expect(diagnostics.width - summary.width).toBeLessThanOrEqual(4);
+      await switchTo("terminal");
+      const check = await box("#localEchoInput");
+      expect(check.width).toBe(check.height);
+      await switchTo("network");
+      const password = await box("#wifiPasswordInput");
+      const toggle = await box("#wifiPasswordToggle");
+      const ssid = await box("#wifiSsidInput");
+      expect(toggle.x + toggle.width).toBeCloseTo(ssid.x + ssid.width, 0);
+      expect(toggle.height).toBe(password.height);
+      expect(password.height).toBe(touch ? 44 : 36);
+      await switchTo("about");
+      const row = page.locator(".about-component").first();
+      const license = await row.locator(".about-license, .about-license-link").boundingBox();
+      const version = await row.locator(".about-version").boundingBox();
+      expect(license.y + license.height / 2).toBeCloseTo(version.y + version.height / 2, 0);
+    });
+  });
+}
+
 async function openBoard(page, width, height) {
   await page.setViewportSize({ width, height });
   await page.goto("/?demo=board");

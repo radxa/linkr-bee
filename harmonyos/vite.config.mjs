@@ -83,6 +83,9 @@ export default {
   build: {
     outDir: distDir,
     emptyOutDir: true,
+    // inlineArkWebAssets moves CSS from assets/ into rawfile/index.html.
+    // Embed the terminal fallback font so its URL cannot lose that directory.
+    assetsInlineLimit: (file) => file.endsWith(".woff2") ? true : undefined,
     // ArkWeb loads the inlined entry from rawfile/index.html. Keep relative
     // lazy-import paths out of that relocated script (including the Pi SDK).
     rollupOptions: { output: { inlineDynamicImports: true } },

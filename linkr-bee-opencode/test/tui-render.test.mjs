@@ -9,6 +9,7 @@ import {
   displayWidth,
   lines,
   normalizeView,
+  panelLine,
   pickCursor,
   pickOutput,
   renderText,
@@ -18,6 +19,13 @@ import {
   visibleLines,
   wrapLine,
 } from '../src/tui/render.js';
+
+test('panelLine fits whole labels in terminal cells without orphan separators', () => {
+  assert.equal(panelLine(20, ['reading', '', '115200 baud', '80×24']), 'reading · 80×24');
+  assert.equal(panelLine(10, ['log', '主板']), 'log · 主板');
+  assert.equal(panelLine(9, ['log', '主板']), 'log');
+  assert.equal(panelLine(0, ['Ctrl+Y']), '');
+});
 
 /** Feed a list of chunks into a fresh state. */
 function feed(chunks, options) {

@@ -985,6 +985,15 @@ pub fn lines_in(
 /// overlay to explain it. The legend names what Esc does *here*: it closes the
 /// first level and steps back from the second.
 pub fn legend(lang: Lang, theme: &crate::theme::Theme, level: Level) -> Line<'static> {
+    legend_for_width(lang, theme, level, usize::MAX)
+}
+
+pub(crate) fn legend_for_width(
+    lang: Lang,
+    theme: &crate::theme::Theme,
+    level: Level,
+    width: usize,
+) -> Line<'static> {
     let keys = match level {
         Level::Menu => KEYS,
         Level::Section(_) => KEYS_BACK,
@@ -997,7 +1006,16 @@ pub fn legend(lang: Lang, theme: &crate::theme::Theme, level: Level) -> Line<'st
         theme.glyphs().dot_sep(),
         entry(keys, lang)
     );
-    Line::from(Span::styled(theme.fold(&text).into_owned(), theme.muted()))
+    let short = match level {
+        Level::Menu => ["↑↓ Enter · Esc close", "↑↓ Enter · Esc 关闭"],
+        Level::Section(_) => ["↑↓ Enter · Esc back", "↑↓ Enter · Esc 返回"],
+    };
+    let hint = [text.as_str(), entry(keys, lang), entry(short, lang)]
+        .into_iter()
+        .map(|hint| theme.fold(hint))
+        .find(|hint| text::columns(hint) <= width)
+        .unwrap_or_else(|| "Esc".into());
+    Line::from(Span::styled(hint.into_owned(), theme.muted()))
 }
 
 /// Handle a key while the palette is open. Returns true when the key was
@@ -1667,6 +1685,23 @@ mod tests {
                 .contains("Esc close"),
             "the way out is named"
         );
+    }
+
+    #[test]
+    fn narrow_palette_keeps_the_correct_escape_hint() {
+        for level in [Level::Menu, Level::Section(Section::App)] {
+            for lang in [Lang::En, Lang::Zh] {
+                let exit = match level {
+                    Level::Menu => ["Esc close", "Esc 关闭"],
+                    Level::Section(_) => ["Esc back", "Esc 返回"],
+                };
+                for width in 22..=50 {
+                    let line = legend_for_width(lang, &Theme::DARK, level, width);
+                    assert!(line.width() <= width);
+                    assert!(line.spans[0].content.contains(entry(exit, lang)));
+                }
+            }
+        }
     }
 
     /// A menu row opens its section's window and does nothing else; Esc steps

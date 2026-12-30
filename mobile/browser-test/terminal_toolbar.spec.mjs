@@ -2,6 +2,25 @@ import {test, expect} from '@playwright/test';
 
 test.use({deviceScaleFactor: 2});
 
+for (const hasTouch of [false, true]) {
+  test.describe(`terminal controls on a wide ${hasTouch ? 'touch' : 'pointer'} screen`, () => {
+    test.use({viewport: {width: 1280, height: 800}, isMobile: hasTouch, hasTouch});
+
+    test('quick commands meet the target size and Ctrl-C lines up with the key strip', async ({page}) => {
+      await page.goto('/');
+      await expect(page.locator('#presetChips')).toBeVisible();
+      const presets = await page.locator('.preset-chip').evaluateAll(buttons =>
+        buttons.map(button => Math.min(button.offsetHeight, button.offsetWidth)));
+      expect(presets.length).toBeGreaterThan(0);
+      expect(Math.min(...presets)).toBeGreaterThanOrEqual(hasTouch ? 44 : 36);
+      const first = await page.locator('[data-terminal-key="Escape"]').boundingBox();
+      const interrupt = await page.locator('#breakButton').boundingBox();
+      expect(first.y).toBeCloseTo(interrupt.y, 0);
+      expect(first.height).toBeCloseTo(interrupt.height, 0);
+    });
+  });
+}
+
 function luminance(rgb) {
   return rgb.map(value => value / 255)
     .map(value => value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)

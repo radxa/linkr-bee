@@ -91,6 +91,8 @@ test('after 15 minutes a foreground task can approve and send the next command',
   release();
   const send = page.locator('.agent-activity').getByRole('button', {name: 'Send', exact: true});
   await expect(send).toBeVisible();
+  await expect(page.locator('.agent-activity-meta')).toHaveText(/^1 item · \d+s$/);
+  expect((await page.locator('.agent-wire-payload > summary').boundingBox()).height).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(() => window.sent)).toEqual([]);
   await page.screenshot({path: info.outputPath('continued-device-approval.png')});
   await send.click();

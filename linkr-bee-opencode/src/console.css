@@ -1,0 +1,242 @@
+/* Both OpenCode panels mount the same xterm and view switcher. Size by
+   panel width: the GUI can be a narrow split even on a desktop monitor. */
+.lbw,
+.lb-console {
+  --lb-hit: 36px;
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  color: var(--lb-fg);
+  background: var(--lb-bg);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+@media (pointer: coarse) {
+  .lbw,
+  .lb-console {
+    --lb-hit: 44px;
+  }
+}
+
+.lbw-bar,
+.lb-console__bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--lb-border);
+}
+
+.lbw-dot,
+.lb-console__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--lb-muted);
+}
+
+.lbw-dot[data-on='true'],
+.lb-console__dot[data-on='true'] {
+  background: var(--lb-ok);
+}
+
+.lbw-status,
+.lb-console__status {
+  flex: 1 1 208px;
+  min-width: 0;
+  color: var(--lb-muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.lbw-actions,
+.lb-console__actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+}
+
+.lbw button,
+.lb-console button {
+  box-sizing: border-box;
+  min-height: var(--lb-hit);
+  min-width: var(--lb-hit);
+  padding: 0 10px;
+  border: 1px solid var(--lb-border);
+  border-radius: 5px;
+  background: var(--lb-button);
+  color: var(--lb-fg);
+  font: inherit;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.lbw button:hover:not(:disabled),
+.lb-console button:hover:not(:disabled) {
+  background: var(--lb-button-hover);
+}
+
+.lbw button:focus-visible,
+.lb-console button:focus-visible {
+  outline: 2px solid var(--lb-focus);
+  outline-offset: -3px;
+}
+
+.lbw button:disabled,
+.lb-console button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.lbw-seg,
+.lb-console__seg {
+  display: flex;
+}
+
+.lbw-seg button,
+.lb-console__seg button {
+  border-radius: 0;
+  background: transparent;
+  color: var(--lb-muted);
+}
+
+.lbw-seg button + button,
+.lb-console__seg button + button {
+  border-left: 0;
+}
+
+.lbw-seg button:first-child,
+.lb-console__seg button:first-child {
+  border-radius: 5px 0 0 5px;
+}
+
+.lbw-seg button:last-child,
+.lb-console__seg button:last-child {
+  border-radius: 0 5px 5px 0;
+}
+
+.lbw-seg button[data-active='true'],
+.lb-console__seg button[data-active='true'] {
+  background: var(--lb-selected);
+  color: var(--lb-fg);
+  font-weight: 600;
+}
+
+/* A wrapped toolbar should span the same gutters as the status line.
+   Leave extra space between view selection and the remaining actions. */
+@container (max-width: 768px) {
+  .lbw-actions {
+    width: 100%;
+  }
+  .lbw-seg {
+    margin-right: auto;
+  }
+}
+
+@container (max-width: 640px) {
+  .lb-console__actions {
+    width: 100%;
+  }
+  .lb-console__seg {
+    margin-right: auto;
+  }
+}
+
+/* Keep whole groups together. A split row leaves the terminal usable on
+   small screens without clipping controls or shrinking their hit areas. */
+@container (max-width: 440px) {
+  .lbw-actions,
+  .lb-console__actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .lbw-seg,
+  .lb-console__seg {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-right: 0;
+  }
+
+  .lbw-actions button,
+  .lb-console__actions button {
+    padding-inline: 4px;
+  }
+}
+
+.lbw-target,
+.lb-console__target {
+  flex: none;
+  overflow: hidden;
+  padding: 4px 12px;
+  border-bottom: 1px solid var(--lb-border);
+  color: var(--lb-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lbw-hint,
+.lb-console__hint {
+  flex: none;
+  max-height: 25%;
+  overflow: auto;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--lb-border);
+  background: var(--lb-hint);
+  color: var(--lb-muted);
+  overflow-wrap: anywhere;
+}
+
+.lbw-terminal,
+.lb-console__terminal {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  padding: 8px 0 4px 12px;
+  background: var(--lb-term-bg);
+}
+
+.lbw-term-host,
+.lbw-term-host .xterm,
+.lb-console__terminal .xterm {
+  height: 100%;
+}
+
+.lbw-term-host .xterm-viewport,
+.lb-console__terminal .xterm-viewport {
+  scrollbar-width: thin;
+  background-color: var(--lb-term-bg);
+}
+
+/* The log stays separate so notices cannot disturb the serial terminal. */
+.lbw-log,
+.lb-console__log {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 12px;
+  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.lbw-log-line,
+.lb-console__log-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lbw-log-empty,
+.lb-console__log-empty {
+  color: var(--lb-muted);
+  font-style: italic;
+}

@@ -434,7 +434,7 @@ fn document(app: &App, theme: &Theme, width: u16, compact: bool) -> Vec<Line<'st
             if app.lang == Lang::Zh {
                 "请先通过 BLE 连接 Bee。"
             } else {
-                "Connect Bee over BLE to read device information."
+                "Connect Bee over BLE first."
             }
         } else {
             s.diag_no_ble

@@ -14,7 +14,8 @@ export function createAgentActivity({messages, text, onChange = null}) {
   function paint(group) {
     const seconds = Math.max(0, Math.floor(((group.ended || Date.now()) - group.started) / 1000));
     group.title.textContent = text(group.state === 'running' ? 'activityRunning' : group.state === 'error' ? 'activityError' : group.state === 'interrupted' ? 'activityStopped' : 'activityDone');
-    group.count.textContent = text("activityCount").replace("{count}", group.countValue).replace("{seconds}", seconds);
+    group.count.textContent = text(group.countValue === 1 ? "activitySingle" : "activityCount")
+      .replace("{count}", group.countValue).replace("{seconds}", seconds);
     group.details.dataset.state = group.state;
     group.details.setAttribute('aria-label', `${group.title.textContent} · ${group.countValue}`);
   }

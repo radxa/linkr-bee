@@ -25,6 +25,12 @@ test.describe('event log in native keyboard layouts', () => {
     await page.waitForFunction(() => window.__eventLogTest?.state.termReady);
     await page.evaluate(() => window.__eventLogTest.setMobileSidebarOpen(false, { restoreFocus: false }));
     await page.locator('#eventLogBtn').click();
+    // The visible grabber is a hairline. The middle of the header below it
+    // must also accept a drag without stealing the Clear or Close buttons.
+    expect(await page.locator('#eventLogResize').evaluate(handle => {
+      const box = handle.getBoundingClientRect();
+      return document.elementFromPoint(box.left + box.width / 2, box.top + 40) === handle;
+    })).toBe(true);
     await page.locator('#eventLogResize').focus();
     await page.keyboard.press('End');
     const panel = page.locator('#eventLogPanel');

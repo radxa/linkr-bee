@@ -950,6 +950,17 @@ pub fn title(dialog: &Dialog, lang: Lang) -> &'static str {
 
 /// The key legend along the dialog's bottom row.
 pub fn legend(dialog: &Dialog, lang: Lang, theme: &Theme) -> Line<'static> {
+    legend_for_width(dialog, lang, theme, usize::MAX)
+}
+
+/// Pick whole shortcuts before painting. The column beside the assistant can
+/// be narrower at 110 columns than it was at 80, so measure the dialog itself.
+pub(crate) fn legend_for_width(
+    dialog: &Dialog,
+    lang: Lang,
+    theme: &Theme,
+    width: usize,
+) -> Line<'static> {
     let text = match dialog {
         Dialog::DeviceInfo(_) => {
             if lang == Lang::Zh {
@@ -979,15 +990,59 @@ pub fn legend(dialog: &Dialog, lang: Lang, theme: &Theme) -> Line<'static> {
         Dialog::About => entry(ABOUT_KEYS, lang),
         Dialog::Licenses(_) => entry(LICENSES_KEYS, lang),
     };
-    // The legend is the interface's own line: ` · ` between two keys, `↑↓` in
-    // one, `…` after a verb — all folded for a terminal whose font is ASCII.
-    if matches!(dialog, Dialog::Settings(_)) {
+    let save = matches!(dialog, Dialog::Settings(_));
+    let room = if save {
+        width.saturating_sub(text::columns(settings_save_button(lang)) + 2)
+    } else {
+        width
+    };
+    let mut keys = theme.fold(text);
+    if text::columns(&keys) > room {
+        let (compact, minimal) = match dialog {
+            Dialog::Settings(_) => (
+                ["Tab · Enter save · Esc", "Tab · Enter 保存 · Esc"],
+                "Tab Enter Esc",
+            ),
+            Dialog::DeviceInfo(_) => (
+                ["[Refresh] r · ↑↓ scroll · Esc", "[刷新] r · ↑↓ 滚动 · Esc"],
+                entry(["[Refresh] r · Esc", "[刷新] r · Esc"], lang),
+            ),
+            Dialog::Help(_) | Dialog::Notices(_) | Dialog::Licenses(_) => (
+                [
+                    "↑↓ scroll · PgUp/PgDn · Esc close",
+                    "↑↓ 滚动 · PgUp/PgDn · Esc 关闭",
+                ],
+                "↑↓ · PgUp/PgDn · Esc",
+            ),
+            Dialog::Confirm(_) => (
+                [
+                    "←→ choose · Enter · Esc cancel",
+                    "←→ 选择 · Enter · Esc 取消",
+                ],
+                "←→ · Enter · Esc",
+            ),
+            Dialog::Prompt(_) => (
+                ["←→ move · Enter · Esc cancel", "←→ 移动 · Enter · Esc 取消"],
+                "←→ · Enter · Esc",
+            ),
+            Dialog::About => (["L info · Esc close", "L 组件 · Esc 关闭"], "L · Esc"),
+            _ => (
+                ["↑↓ choose · Enter · Esc", "↑↓ 选择 · Enter · Esc"],
+                "↑↓ · Enter · Esc",
+            ),
+        };
+        keys = theme.fold(entry(compact, lang));
+        if text::columns(&keys) > room {
+            keys = theme.fold(minimal);
+        }
+    }
+    if save {
         Line::from(vec![
             Span::styled(settings_save_button(lang), theme.focus()),
-            Span::styled(format!("  {}", theme.fold(text)), theme.muted()),
+            Span::styled(format!("  {keys}"), theme.muted()),
         ])
     } else {
-        Line::from(Span::styled(theme.fold(text), theme.muted()))
+        Line::from(Span::styled(keys, theme.muted()))
     }
 }
 
@@ -1829,7 +1884,7 @@ fn body(dialog: &Dialog, app: &App, width: usize, theme: &Theme) -> Vec<Line<'st
                 .collect();
             out.push(Line::default());
             out.extend(
-                wrap_rows(&confirm.detail, width.max(1))
+                text::wrap_words(&confirm.detail, width.max(1))
                     .into_iter()
                     .map(|row| Line::from(Span::styled(row, theme.muted()))),
             );
@@ -3872,6 +3927,38 @@ mod tests {
             !painted.contains("***d"),
             "the last character of the line is not the one that was typed:\n{painted}"
         );
+    }
+
+    #[test]
+    fn dialog_legends_keep_whole_keys_and_clickable_actions_in_narrow_panes() {
+        let mut app = App::default();
+        for open in [
+            open_help as fn(&mut App),
+            open_device_info,
+            open_settings,
+            open_notices,
+            open_licenses,
+            prompt_webdav_url,
+            open_theme_pick,
+            open_about,
+            open_cheat,
+        ] {
+            open(&mut app);
+            let dialog = app.dialog.take().unwrap();
+            for lang in [Lang::Zh, Lang::En] {
+                for width in 22..=80 {
+                    let line = legend_for_width(&dialog, lang, &Theme::DARK, width);
+                    let text = text_of(&[line]);
+                    assert!(text::columns(&text) <= width, "{width}: {text}");
+                    assert!(text.contains("Esc"), "{width}: {text}");
+                    if matches!(dialog, Dialog::Settings(_)) {
+                        assert!(text.starts_with(settings_save_button(lang)));
+                    } else if matches!(dialog, Dialog::DeviceInfo(_)) {
+                        assert!(text.starts_with(entry(["[Refresh]", "[刷新]"], lang)));
+                    }
+                }
+            }
+        }
     }
 
     /// A prompt carries its own title and legend, in the interface language.

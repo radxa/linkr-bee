@@ -396,6 +396,9 @@ test("MCP card appears under the AI tab and enabling starts the bridge with the 
   await expect(page.locator("#mcpPort")).toHaveValue("8712");
   await expect(page.locator("#mcpBind")).toHaveValue("lan");
   await expect(page.locator("#mcpAccess")).toHaveValue("confirm");
+  const access = page.locator("#mcpAccess").locator("..").locator(".select-value");
+  await expect(access).toBeVisible();
+  expect(await access.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   // The four access modes are always listed in restrictive -> permissive order.
   await expect(page.locator("#mcpAccess option")).toHaveCount(4);
   await expect(page.locator("#mcpAccess option")).toHaveText([
@@ -421,7 +424,20 @@ test("MCP card appears under the AI tab and enabling starts the bridge with the 
     { port: 8712, bind: "lan" },
   ]);
   await expect(page.locator("#mcpUrl")).toHaveValue("http://192.168.1.50:8712/mcp");
+  for (const selector of ["#mcpClientConfig > summary", "#mcpAudit > summary"]) {
+    expect((await page.locator(selector).boundingBox()).height).toBeGreaterThanOrEqual(44);
+  }
+  const url = await page.locator("#mcpUrl").boundingBox();
+  const copy = await page.locator("#mcpCopyUrl").boundingBox();
+  expect(copy.x).toEqual(url.x);
+  expect(copy.width).toEqual(url.width);
   await expect(page.locator("#mcpA2aCard")).toHaveValue("http://192.168.1.50:8712/.well-known/agent-card.json");
+  expect(await page.locator("#mcpA2aCard").evaluate((el) =>
+    el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1,
+  )).toBe(true);
+  const toggle = await page.locator("#mcpTokenToggle").boundingBox();
+  const copyToken = await page.locator("#mcpCopyToken").boundingBox();
+  expect(toggle.width).toBeCloseTo(copyToken.width, 0);
   await expect(page.locator("#mcpToken")).toHaveAttribute("type", "password");
   await expect(page.locator("#mcpToken")).toHaveValue(TOKEN_A);
   await expect(page.locator("#mcpTokenToggle")).toHaveText(/Show token|显示令牌/);
@@ -568,6 +584,7 @@ test("a write tool needs on-phone approval: deny answers isError, allow executes
   await expect(banner).toHaveAttribute("role", "alertdialog");
   await expect(banner).toHaveAttribute("aria-labelledby", "mcpApprovalTitle");
   await expect(banner).toHaveAttribute("aria-describedby", /mcpApprovalTool/);
+  await expect(banner).toHaveCSS("background-color", /^rgb\(/);
   await expect(banner.locator('[data-mcp="approvalDeny"]')).toBeFocused();
   // Tab cycles cleanly inside the approval dialog.
   await page.keyboard.press("Tab");
@@ -587,6 +604,13 @@ test("a write tool needs on-phone approval: deny answers isError, allow executes
     await page.evaluate(() => window.__mcpResponses.some((r) => r.id === "req-deny")),
   ).toBe(false);
   await page.screenshot({ path: "/tmp/mcp-ui-approval.png" });
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 568, height: 320 });
+  await expect.poll(async () => {
+    const rect = await banner.boundingBox();
+    return rect && rect.y >= 0 && rect.y + rect.height <= 320 && rect.x >= 0 && rect.x + rect.width <= 568;
+  }).toBe(true);
+  await page.setViewportSize(viewport);
 
   await banner.locator('[data-mcp="approvalDeny"]').tap();
   const denied = parsedResponse(await waitForResponse(page, "req-deny"));

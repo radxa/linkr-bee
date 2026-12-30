@@ -72,9 +72,13 @@ impl View {
     /// The view a name refers to. Unknown names give `None`, so a caller can
     /// report the bad value instead of silently showing the wrong view.
     pub fn from_name(name: &str) -> Option<View> {
+        // The diagnostics preview and saved view name still work even though
+        // F3 now opens a dialog outside the sidebar's rotation.
+        let name = name.trim().to_ascii_lowercase();
         View::ALL
             .into_iter()
-            .find(|view| view.as_str() == name.trim().to_ascii_lowercase())
+            .chain([View::Diagnostics])
+            .find(|view| view.as_str() == name)
     }
 }
 
@@ -119,6 +123,8 @@ mod tests {
             assert_eq!(View::from_name(view.as_str()), Some(view));
         }
         assert_eq!(View::from_name(" NETWORK "), Some(View::Network));
+        assert_eq!(View::from_name("diagnostics"), Some(View::Diagnostics));
+        assert_eq!(View::from_fkey(3), None);
         assert_eq!(View::from_name("files"), None);
         assert_eq!(View::from_name(""), None);
     }

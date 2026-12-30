@@ -112,17 +112,21 @@ function chrome(mode: 'light' | 'dark') {
         hover: '#26303e',
         selected: '#2a3546',
         hint: '#1a2029',
+        ok: '#3fb950',
+        focus: DARK_TERMINAL.cursor,
         terminal: DARK_TERMINAL.background,
       }
     : {
         bg: '#f6f8fa',
         fg: '#24292f',
-        muted: '#6e7781',
+        muted: '#57606a',
         border: '#d0d7de',
         button: '#ffffff',
         hover: '#eaeef2',
         selected: '#e6ebf1',
         hint: '#f0f3f6',
+        ok: '#1a7f37',
+        focus: LIGHT_TERMINAL.cursor,
         terminal: LIGHT_TERMINAL.background,
       };
 }
@@ -533,6 +537,8 @@ export function ConsolePanel() {
       `--lb-button-hover:${palette.hover}`,
       `--lb-selected:${palette.selected}`,
       `--lb-hint:${palette.hint}`,
+      `--lb-ok:${palette.ok}`,
+      `--lb-focus:${palette.focus}`,
       `--lb-term-bg:${palette.terminal}`,
     ].join(';');
   };

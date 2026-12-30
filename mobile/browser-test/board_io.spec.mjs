@@ -418,8 +418,21 @@ test("a saved signal is renamed on the board and read back after a reload", asyn
 test("the merged card neither clips nor misaligns in a narrow drawer", async ({ page }) => {
   await page.setViewportSize({ width: 338, height: 844 });
   await openApp(page);
-  await mockBoard(page, { replies: { "@r?": NEC_STATUS, "@r slots": SLOTS } });
+  const name = "Living room projector power";
+  await mockBoard(page, { replies: { "@r?": NEC_STATUS, "@r slots": SLOTS }, names: { "0": name } });
   await openBoardPage(page);
+
+  const slot = page.locator('#boardSlotList [data-slot="0"].board-slot-row');
+  const label = slot.locator(".board-slot-name");
+  await expect(label).toHaveText(name);
+  expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const actions = await slot.locator(".board-slot-actions").boundingBox();
+  await slot.locator('[data-board-action="rename"]').tap();
+  const input = await slot.locator(".board-slot-input").boundingBox();
+  expect(input.width).toBeCloseTo(actions.width, 0);
+  const save = await slot.locator('[data-board-action="save-name"]').boundingBox();
+  expect(save.y).toBeGreaterThanOrEqual(input.y + input.height);
+  await slot.locator('[data-board-action="cancel-name"]').tap();
 
   const overflow = await page.evaluate(() => {
     const card = document.querySelector(".board-ir-card");

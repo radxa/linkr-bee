@@ -25,6 +25,7 @@ const labels = {
   activityRunning: ["正在处理", "Working"], activityDone: ["执行过程", "Activity"],
   activityError: ["执行遇到问题", "Activity needs attention"], activityStopped: ["已停止的过程", "Interrupted activity"],
   activityCount: ["{count} 项 · {seconds} 秒", "{count} items · {seconds}s"],
+  activitySingle: ["1 项 · {seconds} 秒", "1 item · {seconds}s"],
   processNote: ["处理说明", "Progress note"], reasoning: ["思考记录", "Model reasoning"],
   queueTitle: ["补充与排队说明", "About steering and follow-ups"],
   inputHint: ["Enter 发送 · Shift+Enter 换行", "Enter to send · Shift+Enter for newline"],
@@ -1282,10 +1283,16 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
     const budget = Math.max(0, ceiling - (top + gap));
     const room = Math.max(0, placeAbove ? spaceAbove : spaceBelow);
     const available = Math.min(Math.max(MODE_PICKER_MIN_HEIGHT, room), budget);
-    modePicker.style.width = `${Math.min(328, width - 16)}px`;
+    // Keep the picker inside the assistant's content edges in split view and
+    // let phone-sized panes use the full line for the mode descriptions.
+    const pane = dialog.getBoundingClientRect();
+    const gutter = parseFloat(getComputedStyle(dialog).getPropertyValue("--agent-gutter")) || gap;
+    const right = Math.min(left + width - gap, pane.right - dialog.clientLeft - gutter);
+    const pickerWidth = Math.min(400, dialog.clientWidth - 2 * gutter, width - 2 * gap);
+    modePicker.style.width = `${pickerWidth}px`;
     modePicker.style.maxHeight = `${available}px`;
     const box = modePicker.getBoundingClientRect();
-    modePicker.style.left = `${Math.max(left + 8, Math.min(anchor.left, left + width - box.width - 8))}px`;
+    modePicker.style.left = `${Math.max(left + gap, Math.min(anchor.left, right - box.width))}px`;
     modePicker.style.top = placeAbove
       ? `${Math.max(top + gap, anchor.top - 6 - box.height)}px`
       : `${Math.min(anchor.bottom + 6, ceiling - box.height)}px`;

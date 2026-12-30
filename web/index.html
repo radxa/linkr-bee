@@ -26,13 +26,13 @@
     </script>
     <link rel="stylesheet" href="./vendor/xterm/xterm.css" />
     <link rel="stylesheet" href="./style.css?v=20261030-full-labels" />
-    <link rel="stylesheet" href="./window.css?v=20261026-safearea3" />
-    <link rel="stylesheet" href="./skin-v2.css?v=20261030-full-labels" />
-    <link rel="stylesheet" href="./mobile-ui.css?v=terminal-navigation" />
-    <link rel="stylesheet" href="./form_controls.css?v=20261029" />
-    <link rel="stylesheet" href="./ble_guidance.css?v=20261029" />
+    <link rel="stylesheet" href="./window.css?v=20261229-ui" />
+    <link rel="stylesheet" href="./skin-v2.css?v=20261229-ui" />
+    <link rel="stylesheet" href="./mobile-ui.css?v=20261229-ui" />
+    <link rel="stylesheet" href="./form_controls.css?v=20261229-ui" />
+    <link rel="stylesheet" href="./ble_guidance.css?v=20261229-ui" />
     <link rel="stylesheet" href="./agent_choices.css?v=20261029" />
-    <link rel="stylesheet" href="./agent_ui.css?v=20261029" />
+    <link rel="stylesheet" href="./agent_ui.css?v=20261229-ui" />
     <script>
       /* Android WebView below Chrome 100 lacks AbortSignal.prototype.throwIfAborted
        * (Chrome 100), AbortSignal.timeout (103) and AbortSignal.any (116). Every
@@ -527,7 +527,7 @@
             <div class="field">
               <label class="field-label" for="wifiPasswordInput" data-i18n="wifiPassword">Password</label>
               <span class="password-row">
-                <input id="wifiPasswordInput" type="password" data-i18n-ph="placeholderWifiPassword" placeholder="Leave blank for an open network" autocomplete="off">
+                <input id="wifiPasswordInput" type="password" data-i18n-ph="placeholderWifiPassword" placeholder="Blank for open WiFi" autocomplete="off">
                 <button id="wifiPasswordToggle" class="btn btn-soft password-toggle" type="button" data-i18n-aria="showPassword" aria-label="Show password" aria-pressed="false">
                   <svg class="icon-eye" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"></path>
@@ -562,9 +562,9 @@
 
           <div id="webdavBlock">
           <label class="field">
-            <span class="field-label" data-i18n="webdav">WebDAV</span>
+            <span class="field-label" data-i18n="webdavAnonymous">WebDAV (anonymous)</span>
             <span class="field-row">
-              <input id="webdavInput" type="url" data-i18n-ph="placeholderWebdav" placeholder="http://host/path/" spellcheck="false">
+              <input id="webdavInput" type="url" placeholder="http://host/path/" spellcheck="false">
               <button id="webdavSetButton" class="btn btn-soft" type="button" disabled="">
                 <span class="btn-label" data-i18n="set">Set</span>
               </button>
@@ -715,24 +715,25 @@
                     <input id="agentEndpoint" type="url" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="https://api.example.com/v1" aria-describedby="agentEndpointHint agentSettingsStatus">
                     <span id="agentEndpointHint" class="field-hint" data-ai-setting="endpointHint"></span>
                   </label>
-                  <label class="field"><span class="field-label" data-ai-setting="key">API key</span>
-                    <input id="agentApiKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="agentKeyHint">
-                    <span id="agentKeyHint" class="field-hint" data-ai-setting="keyHint"></span>
-                  </label>
-                  <p class="key-note">
-                    <svg class="key-note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-                    <span data-ai-setting="keyStorage"></span>
-                  </p>
-                  <label class="field"><span class="field-label" data-ai-setting="model">Model ID</span>
-                    <input id="agentModel" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="model-id" list="agentModelOptions" aria-describedby="agentModelHint agentSettingsStatus">
-                    <datalist id="agentModelOptions"></datalist>
-                    <span id="agentModelHint" class="field-hint" data-ai-setting="modelHint"></span>
-                  </label>
-                  <div class="agent-model-actions">
+                  <div class="agent-field-group">
+                    <label class="field"><span class="field-label" data-ai-setting="key">API key</span>
+                      <input id="agentApiKey" type="password" autocomplete="off" spellcheck="false" aria-describedby="agentKeyHint">
+                      <span id="agentKeyHint" class="field-hint" data-ai-setting="keyHint"></span>
+                    </label>
+                    <p class="key-note">
+                      <svg class="key-note-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+                      <span data-ai-setting="keyStorage"></span>
+                    </p>
+                  </div>
+                  <div class="agent-field-group">
+                    <label class="field"><span class="field-label" data-ai-setting="model">Model ID</span>
+                      <input id="agentModel" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="model-id" list="agentModelOptions" aria-describedby="agentModelHint agentSettingsStatus">
+                      <datalist id="agentModelOptions"></datalist>
+                      <span id="agentModelHint" class="field-hint" data-ai-setting="modelHint"></span>
+                    </label>
                     <button id="agentModelFetch" class="btn btn-soft" type="button" data-ai-setting="fetchModels">Fetch model list</button>
                     <p id="agentModelStatus" class="field-hint model-fetch-status" role="status" aria-live="polite"></p>
                   </div>
-
 
                   <details id="agentAdvancedSettings" class="agent-inline-disclosure">
                     <summary><span data-ai-setting="advanced">Advanced options</span></summary>
@@ -798,37 +799,41 @@
 
               <section class="card agent-board-config" id="agentBoardConfigCard" aria-labelledby="agentBoardConfigTitle">
                 <div class="card-title"><span class="dot"></span><span id="agentBoardConfigTitle" data-ai-setting="boardConfigTitle"></span></div>
-<p class="field-hint" data-ai-setting="boardConfigHint"></p>
-            <label class="check"><input id="agentBoardConfigSecrets" type="checkbox"><span data-ai-setting="boardConfigSecrets"></span></label>
-            <div class="btn-grid">
-              <button id="agentBoardConfigSave" class="btn" type="button" data-ai-setting="boardConfigSave"></button>
-              <button id="agentBoardConfigLoad" class="btn" type="button" data-ai-setting="boardConfigLoad"></button>
-              <button id="agentBoardConfigClear" class="btn" type="button" data-ai-setting="boardConfigClear"></button>
-            </div>
-            <p id="agentBoardConfigStatus" class="field-hint" role="status" aria-live="polite"></p>
+                <div class="agent-field-group">
+                  <p class="field-hint" data-ai-setting="boardConfigHint"></p>
+                  <label class="check"><input id="agentBoardConfigSecrets" type="checkbox"><span data-ai-setting="boardConfigSecrets"></span></label>
+                  <div class="btn-grid">
+                    <button id="agentBoardConfigSave" class="btn" type="button" data-ai-setting="boardConfigSave"></button>
+                    <button id="agentBoardConfigLoad" class="btn" type="button" data-ai-setting="boardConfigLoad"></button>
+                    <button id="agentBoardConfigClear" class="btn" type="button" data-ai-setting="boardConfigClear"></button>
+                  </div>
+                  <p id="agentBoardConfigStatus" class="field-hint" role="status" aria-live="polite"></p>
+                </div>
               </section>
 
-        <section id="boardPromptCard" class="card board-card" data-i18n-aria="boardPromptAria" aria-label="On-board AI prompt">
-          <div class="card-title"><span class="dot"></span><span data-i18n="boardPrompt">On-board AI prompt</span></div>
-          <p class="field-hint" data-i18n="boardPromptHint">The custom instructions are stored in the board's NVS. The assistant reads them when a conversation starts, so they follow the board instead of one browser.</p>
-          <label class="field" for="boardPromptText">
-            <span class="field-label" data-i18n="boardPromptText">Custom instructions</span>
-            <textarea id="boardPromptText" rows="3" spellcheck="false" data-i18n-ph="boardPromptPlaceholder" placeholder="例如：回答前先给出结论，命令用中文解释。"></textarea>
-          </label>
-          <div class="board-prompt-meta"><span id="boardPromptCount" class="board-count">0 / 240</span></div>
-          <div class="board-prompt-actions">
-            <button id="boardPromptSave" class="btn btn-primary" type="button" disabled="">
-              <span class="btn-label" data-i18n="boardPromptSave">Save to board</span>
-            </button>
-            <button id="boardPromptLoad" class="btn btn-soft" type="button" disabled="">
-              <span class="btn-label" data-i18n="boardPromptLoad">Load</span>
-            </button>
-            <button id="boardPromptClear" class="btn btn-soft" type="button" disabled="">
-              <span class="btn-label" data-i18n="boardPromptClear">Clear</span>
-            </button>
-          </div>
-          <p id="boardPromptStatus" class="field-hint board-status" role="status">–</p>
-        </section>
+              <section id="boardPromptCard" class="card board-card" data-i18n-aria="boardPromptAria" aria-label="On-board AI prompt">
+                <div class="card-title"><span class="dot"></span><span data-i18n="boardPrompt">On-board AI prompt</span></div>
+                <p class="field-hint" data-i18n="boardPromptHint">The custom instructions are stored in the board's NVS. The assistant reads them when a conversation starts, so they follow the board instead of one browser.</p>
+                <div class="field">
+                  <div class="board-prompt-meta">
+                    <label class="field-label" for="boardPromptText" data-i18n="boardPromptText">Custom instructions</label>
+                    <span id="boardPromptCount" class="board-count">0 / 240</span>
+                  </div>
+                  <textarea id="boardPromptText" aria-describedby="boardPromptCount" rows="3" spellcheck="false" data-i18n-ph="boardPromptPlaceholder" placeholder="例如：回答前先给出结论，命令用中文解释。"></textarea>
+                </div>
+                <div class="board-prompt-actions">
+                  <button id="boardPromptSave" class="btn btn-primary" type="button" disabled="">
+                    <span class="btn-label" data-i18n="boardPromptSave">Save to board</span>
+                  </button>
+                  <button id="boardPromptLoad" class="btn btn-soft" type="button" disabled="">
+                    <span class="btn-label" data-i18n="boardPromptLoad">Load</span>
+                  </button>
+                  <button id="boardPromptClear" class="btn btn-soft" type="button" disabled="">
+                    <span class="btn-label" data-i18n="boardPromptClear">Clear</span>
+                  </button>
+                </div>
+                <p id="boardPromptStatus" class="field-hint board-status" role="status">–</p>
+              </section>
 
               <details class="card agent-card" id="agentBindingCard" aria-labelledby="targetBindingTitle">
                 <summary class="card-title"><span class="dot"></span><span id="targetBindingTitle" data-ai-setting="bindingTitle"></span></summary>
@@ -915,8 +920,12 @@
                 </svg>
               </button>
               <button id="eventLogBtn" class="term-tool event-log-toggle" type="button" data-i18n-title="eventLogHint" data-i18n-aria="eventLog" aria-label="Event log" aria-expanded="false" aria-controls="eventLogPanel"><span data-i18n="eventLogShort">Log</span><span id="eventLogDot" class="event-log-dot" hidden aria-hidden="true"></span></button>
-              <button id="autoscrollBtn" class="term-tool" type="button" data-i18n-title="autoScroll" data-i18n-aria="autoScroll" aria-label="Auto-scroll" aria-pressed="true">⤓</button>
-              <button id="copyBtn" class="term-tool" type="button" data-i18n-title="copy" data-i18n-aria="copy" aria-label="Copy selection">⧉</button>
+              <button id="autoscrollBtn" class="term-tool" type="button" data-i18n-title="autoScroll" data-i18n-aria="autoScroll" aria-label="Auto-scroll" aria-pressed="true">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v13m-5-5 5 5 5-5M5 21h14"/></svg>
+              </button>
+              <button id="copyBtn" class="term-tool" type="button" data-i18n-title="copy" data-i18n-aria="copy" aria-label="Copy selection">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>
+              </button>
               <span class="term-hint" data-i18n="xterm">xterm.js</span>
               </div>
             </div>
@@ -1008,10 +1017,12 @@
           <section id="eventLogPanel" class="event-log" hidden aria-label="Event log" data-i18n-aria="eventLog">
             <div id="eventLogResize" class="event-log-resize" role="separator" aria-orientation="horizontal" tabindex="0" data-i18n-title="eventLogResize" data-i18n-aria="eventLogResize" title="Drag to resize the event log" aria-label="Resize event log"></div>
             <div class="event-log-head">
-              <span class="event-log-title"><span class="dot"></span><span data-i18n="eventLog">Event log</span></span>
+              <span class="event-log-title" data-i18n="eventLog">Event log</span>
               <div class="event-log-actions">
                 <button id="eventLogClear" class="term-tool event-log-clear" type="button" data-i18n="eventLogClear">Clear</button>
-                <button id="eventLogClose" class="term-tool" type="button" data-i18n-title="eventLogClose" data-i18n-aria="eventLogClose" aria-label="Close event log">×</button>
+                <button id="eventLogClose" class="term-tool" type="button" data-i18n-title="eventLogClose" data-i18n-aria="eventLogClose" aria-label="Close event log">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+                </button>
               </div>
             </div>
             <div id="eventLogList" class="event-log-list" role="log" aria-live="polite" tabindex="0">
@@ -1039,7 +1050,7 @@
     <script src="./vendor/xterm/xterm.js"></script>
     <script src="./vendor/addon-fit/addon-fit.js"></script>
     <script type="module" src="./ble_transport.js?v=20260901-mobile1"></script>
-    <script type="module" src="./app.js?v=terminal-navigation"></script>
+    <script type="module" src="./app.js?v=20261229-ui"></script>
     <script type="module" src="./ble_guidance.js?v=20261029"></script>
     <script type="module" src="./rail_nav.js?v=20261017-v2"></script>
     <script>

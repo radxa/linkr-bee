@@ -50,7 +50,7 @@ pub fn parse_pricing(input: f64, output: f64) -> Result<Pricing, &'static str> {
         if v == 0.0 {
             return Ok(0.0);
         }
-        if !v.is_finite() || v < 0.0 || v > 100_000.0 {
+        if !(0.0..=100_000.0).contains(&v) {
             return Err("bad price");
         }
         Ok(v)

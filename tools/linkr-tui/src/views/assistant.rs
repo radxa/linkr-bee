@@ -1721,7 +1721,7 @@ fn conversation_body(app: &App, theme: &Theme, width: u16) -> Vec<Line<'static>>
             ]
         } else {
             [
-                "Set up your model to get started",
+                "Set up your model",
                 "Ctrl+S opens endpoint and model settings.",
                 "The serial terminal works independently.",
             ]

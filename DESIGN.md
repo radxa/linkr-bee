@@ -9,6 +9,7 @@ colors:
   ink-on-green: "#04160e"
   focus-blue: "#6aa6f5"
   danger-red: "#ef6a68"
+  danger-red-light: "#bb3030"
   rx-blue: "#6aa6f5"
   tx-amber: "#f0a868"
   warn-amber: "#f0b45e"
@@ -21,6 +22,7 @@ colors:
   text: "#e8eef6"
   text-muted: "#9aa7b8"
   text-placeholder: "#7c8a9e"
+  text-placeholder-light: "#59687e"
   border: "#242d3d"
   border-strong: "#33405a"
   btn-hover: "#232c3d"
@@ -132,7 +134,7 @@ components:
 - **焦点蓝 Focus Blue** (#6aa6f5): 仅用于键盘焦点环与输入框 focus 描边，与绿色语义严格分离。
 
 ### Tertiary
-- **警示红 Danger Red** (#ef6a68): 断连状态点、错误 toast 描边。不用于装饰。
+- **警示红 Danger Red**（深色 #ef6a68 / 浅色 #bb3030）用于断连状态点、错误文字和提示描边。
 
 ### 传输方向 RX / TX / WARN
 串口界面必须一眼分出「设备说的话」和「我们发出去的话」，还要能标注「降级但还在跑」，所以皮肤里有三个彩色语义 token。它们是**方向与降级**的标记，不是第二、第三强调色：
@@ -147,7 +149,7 @@ components:
 - **工作台底 Bench Background** (#05080d): 页面底色，带两团极淡的绿/蓝径向辉光。
 - **面板 Panel** (#111822, 72% 不透明玻璃) / **面板·浮 Panel Raised** (#18212e) / **面板·嵌 Panel Inset** (#1c2330): 三级面板阶梯，卡片用浮层渐变，输入框与芯片用嵌层。Glass 只给 chrome（顶栏、侧边栏、抽屉、键条、芯片），终端画布保持近实心。
 - **终端底 Terminal Background** (#05080d): 全站最暗的表面，只属于串口输出区。
-- **正文 Text** (#e8eef6) / **次要 Text Muted** (#9aa7b8) / **占位 Text Placeholder** (#7c8a9e): 三级文字阶梯，占位色对比度 ≥4.5:1。
+- **正文 Text** (#e8eef6) / **次要 Text Muted** (#9aa7b8) / **占位 Text Placeholder**（深色 #7c8a9e / 浅色 #59687e）构成三级文字阶梯，占位色在输入框上的对比度 ≥4.5:1。
 - **描边 Border** (#242d3d) / **描边·强 Border Strong** (#33405a): 静态边框与 hover 加亮边框。
 
 ### Token 分层
@@ -225,8 +227,8 @@ components:
 - **Vertical rhythm:** 一张卡内部的竖向节奏只由**一种**机制决定。`display: grid; gap` 的卡片（`.board-card`、`.bond-card`）里，标题带和子项自带的上下外边距必须清零，否则 gap 会与它们叠加（14 + 14 + 8 = 36px，而 block 卡片是 14px）——同一列的卡片看起来就对不齐。
 
 ### Inputs / Fields
-- **Style:** 输入底色（比面板更暗的嵌层）、1px 描边、圆角 10px、高 36px
-- **Focus:** 边框转焦点蓝 + 3px 蓝色外发光，无 outline
+- 设置页的单行输入框、下拉框与相邻操作按钮共用 `--control-height`。鼠标下高 36px，触屏上高 44px。按钮文字需要换行时允许同排按钮一起增高。
+- 输入框使用 `--control-fill`、1px `--control-edge` 描边和 `--control-radius` 圆角。键盘聚焦使用 2px `--focus` 外框，与控件间隔 2px。
 - **Disabled:** 不单独置灰输入框；依赖所属按钮组的禁用态表达
 
 ### Selects and option menus
@@ -281,6 +283,8 @@ components:
   离开底部时，在输入框上方提供「回到最新」，点击后恢复跟随。
 - ≤400px 动作按钮保持 10px 内边距且不收缩（8px 时"设置/退出"会挤成一列）；
   ≤360px 由档位选择器让出空间：隐藏 caption、去掉 112px 最小宽度。
+- 助手标题、设备摘要、消息和输入区共用 `--agent-gutter`，常规为 12px，小屏依次收至 10px、8px。窄屏档位菜单沿用两侧边距，菜单底部避开输入区。
+- 档位菜单、蓝牙指引、MCP 授权提示使用不透明的 `--sticky-surface` 和 `--overlay-shadow`，避免底层终端文字透出。MCP 权限与监听范围允许换行。
 
 ### Assistant choices and terminal ownership
 - Assistant questions use an inline fieldset in the tool message: a question,
@@ -347,7 +351,7 @@ components:
 - 视图切换只重绘本地缓存，不触发 UART 输入、VT 查询响应或窗口尺寸同步；重绘期间暂时暂停终端输入。显示缓存和接收日志各保留最近 4 MiB；执行证据与板端 WebDAV 保持原始数据。
 - Agent 执行卡片优先呈现原始命令，完整发送载荷放入默认收起的「实际发送内容」，退出码和执行日志仍保留。
 - 全站最暗表面（#05080d），xterm.js 渲染；头部工具条承载字号/全屏/滚动/复制；连接时标题旁 LED 点亮并泛绿光，输入提示条文字转信号绿。
-- 手机键栏默认是 4 列 × 2 行的收藏键网格（48px 高），≤340px 改 3 列（不缩小 44px 触控目标）；平板是 8 键单行（每键 ≤64px），桌面是单行可滚动键带并常显细滚动条；不再用“半截键”当滚动提示。触屏的 More 展开全部键，桌面全部键已在带内。
+- 手机收藏键默认排 4 列 × 2 行，≤340px 改为 3 列，软键盘打开时收窄侧边距恢复 4 列。568px 起的短横屏与平板采用单排。触屏保留 44px 点击区域，可以通过 More 展开全部键。桌面在单行键带内显示全部键和细滚动条。
 - 滚动条、焦点环、状态文字和键栏都要在 phone/tablet/desktop 三个断点及 zh/en、light/dark 下验收；触控目标不低于 44px，桌面不低于 36px。
 
 ## 6. Do's and Don'ts

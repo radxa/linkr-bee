@@ -623,7 +623,7 @@ const ZH: Strings = Strings {
     agent_chat_deleted: "对话已删除",
     pending_review: "待确认",
     net_wifi_section: "WiFi",
-    net_wifi_needs_ble: "通过 BLE 连接后才能管理 WiFi 与 WebDAV（局域网传输方式没有管理通道）。",
+    net_wifi_needs_ble: "WiFi 和 WebDAV 需通过 BLE 管理。",
     net_ssid_label: "网络名称",
     net_password_label: "密码",
     net_empty_value: "—",
@@ -848,8 +848,7 @@ const EN: Strings = Strings {
     agent_chat_deleted: "Conversation deleted",
     pending_review: "asks first",
     net_wifi_section: "WiFi",
-    net_wifi_needs_ble:
-        "Connect over BLE to manage WiFi and WebDAV (the LAN transport has no management channel).",
+    net_wifi_needs_ble: "WiFi and WebDAV require BLE.",
     net_ssid_label: "Network name",
     net_password_label: "Password",
     net_empty_value: "—",

@@ -86,24 +86,37 @@
 .card-title { font-size: 13px; font-weight: 600; letter-spacing: 0; text-transform: none; color: var(--text); }
 .agent-message, .diagnostic-item { border-radius: var(--control-radius); }
 .topbar, .statusbar { background: var(--panel); border-radius: var(--window-radius); box-shadow: var(--window-shadow); }
-.toast { background: var(--panel); border-color: var(--line-strong); border-radius: var(--window-radius); box-shadow: var(--overlay-shadow); backdrop-filter: none; }
+.toast { background: var(--sticky-surface); border-color: var(--line-strong); border-radius: var(--window-radius); box-shadow: var(--overlay-shadow); backdrop-filter: none; }
 
 html.agent-mode .terminal-head, .agent-tight .agent-header { min-height: var(--window-header-height); padding: var(--window-header-padding); }
 html.agent-mode .terminal-card { box-shadow: var(--window-shadow); }
-.agent-mode-picker.window-surface { padding: 0; border-color: var(--line); box-shadow: var(--overlay-shadow); }
+.agent-mode-picker.window-surface { padding: 0; background: var(--sticky-surface); border-color: var(--line); box-shadow: var(--overlay-shadow); }
 /* Keep the title out of the scrolling options area. A sticky header inside the
  * scroll container hides the row that scrolling just brought into view, which
  * makes the lower modes untappable whenever the picker is short (soft keyboard
  * open). scroll-padding-top cannot fix that for native scrollIntoView. */
 .agent-mode-title.window-header { flex: 0 0 auto; min-height: 44px; }
 .agent-mode-options { padding: 12px; }
-.agent-mode-options::before { top: 50px; bottom: 50px; left: 40px; }
+/* Connect the 36px badges to each other. A single fixed-height line stops
+ * early or extends past the last badge when the descriptions wrap. */
+.agent-mode-options::before { content: none; }
+.agent-mode-options label:not(:first-child)::before,
+.agent-mode-options label:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 28px;
+  width: 2px;
+  background: var(--line-strong);
+  pointer-events: none;
+}
+.agent-mode-options label:not(:first-child)::before { top: -4px; bottom: calc(50% + 18px); }
+.agent-mode-options label:not(:last-child)::after { top: calc(50% + 18px); bottom: -4px; }
 .agent-mode-option { border-radius: var(--control-radius); }
 
 /* Docked settings and the touch/narrow-window sheet share the same chrome. */
 .controls.window-surface { padding: 0; gap: 12px; }
 .controls.window-surface > :not(.drawer-head) { margin-inline: 12px; }
-.controls.window-surface > :last-child { margin-bottom: 12px; }
+.controls.window-surface > .settings-tabpanel:not(#settings-panel-ai) { margin-bottom: 12px; }
 .controls .drawer-head.window-header { position: sticky; top: 0; z-index: 5; }
 .controls .settings-tabs { position: sticky; top: var(--window-header-height); z-index: 3; }
 /* Sticky chrome sits over scrolled cards in the docked settings panel too, so it

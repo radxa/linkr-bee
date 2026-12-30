@@ -77,20 +77,74 @@ test("denied preference storage keeps this session usable", async ({ page }) => 
   await expect(page.locator('[data-modifier="alt"]')).toBeVisible();
 });
 
-test("compact landscape gives the output more space and collapses extra keys for IME", async ({ page }) => {
-  await page.setViewportSize({ width: 844, height: 390 });
+test("narrow key chooser scrolls every label clear of its heading and actions", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 640 });
+  await page.addInitScript(() => localStorage.setItem("linkr-lang", "en"));
   await openTerminal(page);
-  await expect(page.locator("#presetChips")).toBeHidden();
-  await expect.poll(() => page.locator("#terminalOutput").evaluate(el => el.clientHeight)).toBeGreaterThan(150);
-  await page.locator("#terminalKeysToggle").tap();
-  await page.evaluate(() => {
-    Object.defineProperty(visualViewport, "height", { configurable: true, get: () => 230 });
-    visualViewport.dispatchEvent(new Event("resize"));
-  });
-  await expect(page.locator("html")).toHaveClass(/soft-keyboard-open/);
-  await expect(page.locator("#terminalKeysToggle")).toHaveAttribute("aria-expanded", "false");
-  await expect.poll(() => page.locator("#terminalKeyBar").evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(230);
+  const toggle = page.locator("#terminalKeysToggle");
+  const interrupt = await page.locator("#breakButton").boundingBox();
+  const more = await toggle.boundingBox();
+  expect(interrupt.x).toBeCloseTo(more.x, 0);
+  expect(interrupt.y).toBeCloseTo((await page.locator("#focusTerminalButton").boundingBox()).y, 0);
+  expect(more.y).toBeCloseTo((await page.locator("#pasteTerminalButton").boundingBox()).y, 0);
+  await toggle.tap();
+  await page.locator("#terminalKeysCustomize").tap();
+  const dialog = page.locator("#terminalKeyPreferences");
+  const keyboard = dialog.getByText("Keyboard", { exact: true });
+  await expect(keyboard).toBeVisible();
+  expect((await keyboard.boundingBox()).height).toBeCloseTo((await dialog.getByText("Esc", { exact: true }).boundingBox()).height, 0);
+  const checkbox = await dialog.locator('input[value="keyboard"]').boundingBox();
+  expect(checkbox.width).toBeCloseTo(checkbox.height, 0);
+  const last = dialog.locator(".check").last();
+  await last.scrollIntoViewIfNeeded();
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect(dialog.locator("h2")).toBeInViewport({ ratio: 1 });
+  const done = dialog.locator("[data-done]");
+  await expect(done).toBeInViewport({ ratio: 1 });
+  const label = await last.boundingBox();
+  expect(label.y + label.height).toBeLessThanOrEqual((await done.boundingBox()).y);
 });
+
+test("many favorite keys scroll without pushing the terminal off the screen", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.addInitScript(() => localStorage.setItem("linkr-terminal-favorite-keys",
+    JSON.stringify(["keyboard", "Escape", "Tab", "modifier:ctrl", "paste", "Enter",
+      "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End"])));
+  await openTerminal(page);
+  const keys = page.locator(".terminal-key-scroll");
+  await expect(keys).toHaveCSS("touch-action", "pan-y");
+  expect(await keys.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const end = keys.locator('[data-terminal-key="End"]');
+  await end.scrollIntoViewIfNeeded();
+  await expect(end).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("#terminalOutput")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("#breakButton")).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("#terminalKeysToggle")).toBeInViewport({ ratio: 1 });
+});
+
+for (const [width, height, visibleHeight] of [[320, 568, 280], [568, 320, 192], [844, 390, 230]]) {
+  test(`compact ${width}x${height} keeps output and keys usable above the IME`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await openTerminal(page);
+    await expect(page.locator("#presetChips")).toBeHidden();
+    const outputHeight = () => page.locator("#terminalOutput").evaluate(el => el.clientHeight);
+    await expect.poll(outputHeight).toBeGreaterThan(width === 568 ? 75 : 150);
+    await page.locator("#terminalKeysToggle").tap();
+    await page.evaluate(height => {
+      Object.defineProperty(visualViewport, "height", { configurable: true, get: () => height });
+      visualViewport.dispatchEvent(new Event("resize"));
+    }, visibleHeight);
+    await expect(page.locator("html")).toHaveClass(/soft-keyboard-open/);
+    await expect(page.locator("#terminalKeysToggle")).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(outputHeight).toBeGreaterThan(64);
+    await expect.poll(() => page.locator("#terminalKeyBar").evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(visibleHeight);
+    expect(await visibleFavorites(page)).toHaveLength(8);
+    for (const tool of await page.locator(".terminal-head .term-tool:visible").all()) {
+      const box = await tool.boundingBox();
+      expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    }
+  });
+}
 
 test("advanced settings reveal validation errors and preserve hidden configuration", async ({ page }) => {
   await page.goto("/");

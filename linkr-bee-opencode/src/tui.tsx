@@ -57,7 +57,9 @@ import { boardMenu, scanAndConnect, settingsMenu, showStatus } from './tui/setti
 import {
   applyBytes,
   createState,
+  displayWidth,
   normalizeView,
+  panelLine,
   pickCursor,
   pickOutput,
   renderText,
@@ -665,52 +667,56 @@ function ConsolePanel(props: { panel: PanelInput }) {
 
   /* ---------------------------------------------------------------- render */
 
+  const innerWidth = () => Math.max(0, (Number.isInteger(props.panel.width) ? props.panel.width : 80) - 2);
   const bodyText = createMemo(() => {
     revision();
-    const width = Math.max(20, (Number.isInteger(props.panel.width) ? props.panel.width : 80) - 2);
+    const width = Math.max(1, innerWidth());
     return renderText(consoleState, { width, maxLines: consoleState.maxLines });
   });
 
+  const reconnectHint = () => (innerWidth() >= 36 ? 'Run /linkr-bee reconnect in OpenCode' : '/linkr-bee reconnect');
   const hint = createMemo(() => {
     const current = link();
     if (error()) return '';
     if (!current) return 'Connecting to the Linkr Bee console…';
     if (!current.connected) {
-      const detail = singleLine(current.target, 120);
-      return [
-        'No board — the console is offline.',
-        detail ? `Last link error: ${detail}` : '',
-        'Check the board is powered and reachable, then run Reconnect (palette: Linkr Bee: reconnect), or `/linkr-bee reconnect`.',
-        'Tip: `linkr_bee_query` with action "info" in the agent reports the same link state.',
-      ]
-        .filter(Boolean)
-        .join('\n');
+      const detail = singleLine(current.target, 120) || 'Check the board power and connection.';
+      return `${detail}\n${reconnectHint()}`;
     }
     return 'Connected — waiting for console output…';
   });
 
+  // The header, editor and footer each own one row. Do not let a narrow
+  // split wrap a hint onto the editor or shrink the connection label away.
+  const panelTitle = () => (innerWidth() >= 60 ? 'Linkr Bee console  ' : innerWidth() >= 34 ? 'Linkr Bee  ' : '');
+  const connection = () => (link() ? (link()!.connected ? '● connected' : '○ offline') : '◌ connecting');
   const headerText = createMemo(() => {
+    const width = innerWidth() - displayWidth(panelTitle() + connection()) - 2;
     const current = link();
-    const size = current ? `${current.cols || '?'}×${current.rows || '?'}` : '?×?';
     const target = current ? singleLine(current.target, 48) : '';
     if (view() === 'log') {
       logRevision();
-      const target = current ? singleLine(current.target, 48) : '';
-      return `plugin log · ${logLines.length} lines${target ? ` · ${target}` : ''}`;
+      return panelLine(width, [width < 10 ? 'log' : 'plugin log', `${logLines.length} lines`, target]);
     }
     const mode = view() === 'raw' ? (HAS_TERMINAL ? 'raw terminal' : 'raw log') : 'reading log';
-    const baud = current?.baud ? ` · ${current.baud} baud` : '';
-    return `${mode}${baud} · ${size} · ${cursorBytes()} B${target ? ` · ${target}` : ''}`;
+    const baud = current?.baud ? `${current.baud} baud` : '';
+    const size = current ? `${current.cols || '?'}×${current.rows || '?'}` : '';
+    return panelLine(width, [width < mode.length ? view() : mode, baud, size, `${cursorBytes()} B`, target]);
   });
 
   const footer = createMemo(() => {
+    const width = innerWidth();
+    const cycle = width < 26 ? 'Ctrl+Y' : width < 40 ? 'Ctrl+Y views' : 'Ctrl+Y cycles views';
     if (view() === 'log') {
-      return 'log view: plugin notices and link changes (the serial terminal is untouched) · Ctrl+Y cycles reading / raw / log';
+      return panelLine(width, [cycle, 'Link changes and plugin notices', 'Serial output stays in Reading and Raw']);
+    }
+    if (link() && !link()!.connected) {
+      return panelLine(width, ['Palette: Reconnect', cycle]);
     }
     if (view() === 'raw' && HAS_TERMINAL) {
-      return 'terminal: every key goes to the board · palette: Linkr Bee (send line / Ctrl-C / clear / reading log / reconnect) · Ctrl+Shift+L reopens';
+      return panelLine(width, ['Keys go to board', cycle, 'Ctrl+Shift+L reopens', 'Palette: Linkr Bee']);
     }
-    return 'Enter sends a line · palette: Linkr Bee (send line / Ctrl-C / clear / raw terminal / reconnect) · /linkr-bee send <text>';
+    return panelLine(width, ['Enter sends', cycle, 'Palette: Linkr Bee', '/linkr-bee send <text>']);
   });
 
   return (
@@ -718,16 +724,18 @@ function ConsolePanel(props: { panel: PanelInput }) {
       <box
         flexDirection="row"
         height={1}
+        flexShrink={0}
         paddingLeft={1}
         paddingRight={1}
         backgroundColor={theme.background.raised.base}
       >
-        <text fg={theme.text.base}>Linkr Bee console</text>
-        <text fg={theme.text.faint}>{'  '}</text>
-        <text fg={link()?.connected ? theme.text.feedback.success.base : theme.text.feedback.warning.base}>
-          {link() ? (link()!.connected ? '● connected' : '○ offline') : '◌ connecting'}
+        <text wrapMode="none" fg={theme.text.base}>
+          {panelTitle()}
+          <span fg={link()?.connected ? theme.text.feedback.success.base : theme.text.feedback.warning.base}>
+            {connection()}
+          </span>
+          <span fg={theme.text.muted}>{`  ${headerText()}`}</span>
         </text>
-        <text fg={theme.text.muted}>{`  ${headerText()}`}</text>
       </box>
       <Show when={error()}>
         <text fg={theme.text.feedback.error.base}>{` ! ${error()}`}</text>
@@ -737,25 +745,28 @@ function ConsolePanel(props: { panel: PanelInput }) {
       </Show>
       <Show when={showTerminal()}>
         <Show when={link() && !link()!.connected}>
-          <text fg={theme.text.feedback.warning.base}>
-            {` offline — ${singleLine(link()!.target, 100) || 'no board or no bee-cli'}; run Reconnect from the palette`}
-          </text>
+          <box paddingLeft={1} paddingRight={1}>
+            <text fg={theme.text.feedback.warning.base}>{hint()}</text>
+          </box>
         </Show>
-        <embedded_terminal
-          ref={(r: any) => {
-            term = r;
-            mark('term-mounted', { hasTerm: Boolean(r) });
-            if (r && props.panel.focused) setTimeout(() => focusTerminal(), 0);
-          }}
-          flexGrow={1}
-          cols={80}
-          rows={24}
-          onData={(data: unknown, source: string) => onTerminalData(data, source)}
-          onTerminalResize={(cols: number, rows: number) => onTerminalResize(cols, rows)}
-        />
+        <box flexGrow={1} height={1} paddingLeft={1} paddingRight={1}>
+          <embedded_terminal
+            ref={(r: any) => {
+              term = r;
+              mark('term-mounted', { hasTerm: Boolean(r) });
+              if (r && props.panel.focused) setTimeout(() => focusTerminal(), 0);
+            }}
+            width="100%"
+            height="100%"
+            cols={80}
+            rows={24}
+            onData={(data: unknown, source: string) => onTerminalData(data, source)}
+            onTerminalResize={(cols: number, rows: number) => onTerminalResize(cols, rows)}
+          />
+        </box>
       </Show>
       <Show when={showLog()}>
-        <scrollbox flexGrow={1} stickyScroll={true} stickyStart="bottom">
+        <scrollbox flexGrow={1} paddingLeft={1} paddingRight={1} stickyScroll={true} stickyStart="bottom">
           <text fg={theme.text.base}>
             {logRevision() >= 0 && logLines.length > 0
               ? logLines.join('\n')
@@ -764,15 +775,15 @@ function ConsolePanel(props: { panel: PanelInput }) {
         </scrollbox>
       </Show>
       <Show when={showReading()}>
-        <scrollbox flexGrow={1} stickyScroll={true} stickyStart="bottom">
+        <scrollbox flexGrow={1} paddingLeft={1} paddingRight={1} stickyScroll={true} stickyStart="bottom">
           <text fg={theme.text.base}>{bodyText() || hint()}</text>
         </scrollbox>
-        <box flexDirection="row" height={1} paddingLeft={1} paddingRight={1}>
+        <box flexDirection="row" height={1} flexShrink={0} paddingLeft={1} paddingRight={1}>
           <text fg={theme.text.faint}>{'send ▸ '}</text>
           <input
             flexGrow={1}
             focused={props.panel.focused}
-            placeholder="type a line and press Enter (empty line sends Enter)"
+            placeholder={innerWidth() >= 44 ? 'Type a line or leave empty for Enter' : 'Type a line'}
             onSubmit={(value?: string) => {
               void sendLine(typeof value === 'string' ? value : '');
               if (inputRef) inputRef.value = '';
@@ -780,7 +791,7 @@ function ConsolePanel(props: { panel: PanelInput }) {
           />
         </box>
       </Show>
-      <text fg={theme.text.faint}>{` ${footer()}`}</text>
+      <text height={1} flexShrink={0} wrapMode="none" fg={theme.text.faint}>{` ${footer()}`}</text>
     </box>
   );
 }

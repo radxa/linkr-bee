@@ -328,12 +328,10 @@ pub fn bottom_right_for(app: &App, theme: &Theme, width: u16) -> Line<'static> {
             } else {
                 "↑↓ choose · Enter · Esc back"
             }
+        } else if zh {
+            "Ctrl+↑ 导航 · F1 帮助"
         } else {
-            if zh {
-                "Ctrl+↑ 导航 · F1 帮助"
-            } else {
-                "Ctrl+↑ nav · F1 help"
-            }
+            "Ctrl+↑ nav · F1 help"
         })
     } else {
         None

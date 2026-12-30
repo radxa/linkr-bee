@@ -1,5 +1,5 @@
 import { BleClient } from "@capacitor-community/bluetooth-le";
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, SystemBars, SystemBarsStyle } from "@capacitor/core";
 
 import { installLinkrMcpBridge } from "./mcp-native";
 
@@ -19,6 +19,21 @@ const DEFAULT_SCAN_DURATION_MS = 6000;
 const MIN_SCAN_DURATION_MS = 500;
 const MAX_SCAN_DURATION_MS = 15000;
 const MAX_SCAN_RESULTS = 50;
+
+const DEVICE_PICKER_LABELS = {
+  zh: {
+    scanning: "正在扫描 Linkr Bee",
+    cancel: "取消",
+    availableDevices: "附近的 Linkr Bee",
+    noDeviceFound: "未发现设备",
+  },
+  en: {
+    scanning: "Scanning for Linkr Bee…",
+    cancel: "Cancel",
+    availableDevices: "Nearby Linkr Bee devices",
+    noDeviceFound: "No devices found",
+  },
+};
 
 type NativeBleBackend = {
   platform: string;
@@ -62,6 +77,9 @@ declare global {
   interface Window {
     LinkrNativeBle?: NativeBleBackend;
     LinkrNativeBleReady?: Promise<void>;
+    LinkrNativeUi?: {
+      setTheme?(theme: "dark" | "light"): Promise<void>;
+    };
   }
 }
 
@@ -156,6 +174,14 @@ function createNativeBleBackend(): NativeBleBackend {
       const filter = services.length
         ? { services }
         : { namePrefix: namePrefixes[0] || "Linkr BLE UART" };
+      // applyLang() updates <html lang> even when storage is unavailable.
+      // Read it for each chooser, since users can switch without reloading.
+      const lang = document.documentElement.lang.toLowerCase().startsWith("zh") ? "zh" : "en";
+      try {
+        await BleClient.setDisplayStrings?.(DEVICE_PICKER_LABELS[lang]);
+      } catch {
+        // Older native plugins can still show their configured labels.
+      }
       const device = await BleClient.requestDevice({
         ...filter,
         optionalServices: options.optionalServices || [],
@@ -303,11 +329,27 @@ function createNativeBleBackend(): NativeBleBackend {
   };
 }
 
+async function setSystemTheme(theme: "dark" | "light"): Promise<void> {
+  // Capacitor 8 pads the native window on WebView < 140. Its bars sit over
+  // the system's day/night background even when the page uses the other theme.
+  if (Capacitor.getPlatform() === "android") {
+    const chrome = navigator.userAgent.match(/\bChrome\/(\d+)/);
+    if (chrome && Number(chrome[1]) < 140) return;
+  }
+  // SystemBarsStyle names the background, so Dark requests light glyphs.
+  await SystemBars.setStyle({
+    style: theme === "dark" ? SystemBarsStyle.Dark : SystemBarsStyle.Light,
+  });
+}
+
 // Install the native backend synchronously. app.js reads window.LinkrNativeBle
 // while its module body runs (platform detection, support text), and that runs
 // before any microtask. Deferring the assignment to a promise callback made
 // those reads fall back to the web backend and misreport the platform.
 if (Capacitor.isNativePlatform()) {
+  // app.js applies the saved theme at startup and again on each toggle.
+  window.LinkrNativeUi ??= {};
+  window.LinkrNativeUi.setTheme ??= setSystemTheme;
   window.LinkrNativeBle = createNativeBleBackend();
   // The MCP transport is Android-only; the installer picks the platform.
   installLinkrMcpBridge();

@@ -699,7 +699,7 @@ const I18N = {
     switchDevice: "Switch device",
     queryUart: "Query UART",
     clear: "Clear",
-    saveLog: "Save current view",
+    saveLog: "Save view",
     logViewTitle: "Log view", logViewReading: "Reading", logViewRaw: "Raw",
     eventLog: "Event log", eventLogShort: "Log", eventLogClear: "Clear", eventLogClose: "Close",
     eventLogHint: "Connection, reconnect and error messages — kept out of the serial terminal",
@@ -853,8 +853,8 @@ const I18N = {
     emptyTitle: "No device yet",
     emptyHint: "Tap Connect to scan for a nearby Linkr Bee",
     placeholderWifiSsid: "SSID",
-    placeholderWifiPassword: "Leave blank for an open network",
-    placeholderWebdav: "http://host/path/ (anonymous)",
+    placeholderWifiPassword: "Blank for open WiFi",
+    webdavAnonymous: "WebDAV (anonymous)",
     enterRaw: "Raw",
     enterCr: "CR",
     enterLf: "LF",
@@ -1185,7 +1185,7 @@ const I18N = {
     emptyHint: "点右上角「连接」，扫描附近的 Linkr Bee",
     placeholderWifiSsid: "SSID",
     placeholderWifiPassword: "开放网络可留空",
-    placeholderWebdav: "http://host/path/ (匿名)",
+    webdavAnonymous: "WebDAV（匿名）",
     enterRaw: "原始",
     enterCr: "CR",
     enterLf: "LF",
@@ -1419,7 +1419,7 @@ function applyTheme() {
     elements.themeColorMeta.content = theme === "dark" ? "#05080D" : "#E2E9F4";
   }
   Promise.resolve(window.LinkrNativeUi?.setTheme?.(theme)).catch(() => {
-    // Web and Capacitor hosts do not expose native system-bar controls.
+    // The web UI still follows the chosen theme if the host cannot update its bars.
   });
   document.title = t("title");
   updateXtermTheme();
@@ -7265,6 +7265,7 @@ function setSettingsPage(page) {
     ...(agentSettings ? ["ai"] : [])].includes(page) ? page : "connection";
   const wantedTab = document.querySelector(`.settings-tab[data-settings-target="${wanted}"]`);
   const next = wantedTab && !wantedTab.hidden ? wanted : "connection";
+  const changed = elements.controls.dataset.settingsActive !== next;
   elements.controls.dataset.settingsActive = next;
   if (next === "terminal") renderShellIntegration();
   if (next === "board" && state.board.canControl) {
@@ -7281,6 +7282,9 @@ function setSettingsPage(page) {
     tab.tabIndex = selected ? 0 : -1;
     $(tab.getAttribute("aria-controls")).hidden = !selected;
   });
+  // These panels share a scroll container. A new section should start at its
+  // own heading, while a refresh of the current one keeps its reading position.
+  if (changed) elements.controls.scrollTop = 0;
   saveSetting("linkr-settings-page", next);
 }
 

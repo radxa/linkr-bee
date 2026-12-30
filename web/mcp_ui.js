@@ -162,38 +162,38 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
           </select>
         </label>
         <div id="mcpEndpointBlock" hidden>
-          <label class="field"><span class="field-label" data-mcp="endpoint"></span>
-            <span class="password-row">
-              <input id="mcpUrl" type="text" readonly spellcheck="false">
+          <div class="field"><label for="mcpUrl" class="field-label" data-mcp="endpoint"></label>
+            <span class="mcp-field-actions">
+              <textarea id="mcpUrl" rows="2" readonly spellcheck="false"></textarea>
               <button id="mcpCopyUrl" class="btn btn-soft" type="button" data-mcp="copy"></button>
             </span>
-          </label>
-          <label class="field"><span class="field-label" data-mcp="a2aEndpoint"></span>
-            <span class="password-row">
-              <input id="mcpA2aCard" type="text" readonly spellcheck="false">
+          </div>
+          <div class="field"><label for="mcpA2aCard" class="field-label" data-mcp="a2aEndpoint"></label>
+            <span class="mcp-field-actions">
+              <textarea id="mcpA2aCard" rows="2" readonly spellcheck="false"></textarea>
               <button id="mcpCopyA2a" class="btn btn-soft" type="button" data-mcp="copy"></button>
             </span>
             <span class="field-hint" data-mcp="a2aHint"></span>
-          </label>
-          <label class="field"><span class="field-label" data-mcp="token"></span>
-            <span class="password-row">
+          </div>
+          <div class="field"><label for="mcpToken" class="field-label" data-mcp="token"></label>
+            <span class="mcp-field-actions">
               <input id="mcpToken" type="password" readonly spellcheck="false" autocomplete="off">
               <button id="mcpTokenToggle" class="btn btn-soft" type="button" data-mcp="showToken"></button>
               <button id="mcpCopyToken" class="btn btn-soft" type="button" data-mcp="copy"></button>
             </span>
             <span class="field-hint" data-mcp="tokenHint"></span>
-          </label>
+          </div>
           <div class="agent-actions">
             <button id="mcpRegenerate" class="btn" type="button" data-mcp="regenerate"></button>
           </div>
         </div>
-        <details id="mcpClientConfig" class="mcp-client-config">
+        <details id="mcpClientConfig" class="mcp-client-config agent-inline-disclosure">
           <summary data-mcp="clientConfig"></summary>
           <p class="field-hint" data-mcp="clientConfigHint"></p>
           <pre id="mcpSnippet" class="mcp-snippet"></pre>
           <div class="agent-actions"><button id="mcpCopySnippet" class="btn" type="button" data-mcp="copy"></button></div>
         </details>
-        <details id="mcpAudit" class="mcp-audit">
+        <details id="mcpAudit" class="mcp-audit agent-inline-disclosure">
           <summary data-mcp="audit"></summary>
           <p class="field-hint" data-mcp="auditHint"></p>
           <div id="mcpAuditList" class="mcp-audit-list" role="status"></div>

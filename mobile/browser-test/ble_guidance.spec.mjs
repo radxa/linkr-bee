@@ -33,6 +33,7 @@ test("Linux Chromium without Web Bluetooth shows the flag and secure-context gui
   await trigger.locator(".ble-guidance-open").click();
   const dialog = page.locator(".ble-guidance-dialog");
   await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveCSS("background-color", /^rgb\(/);
   await expect(dialog).toContainText("#enable-web-bluetooth");
   await expect(dialog).toContainText("localhost");
   await expect(dialog).toContainText("BlueZ");

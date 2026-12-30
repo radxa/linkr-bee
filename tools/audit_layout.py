@@ -113,10 +113,12 @@ def audit(d, state):
                        d["ctlVis"] == "visible" and cw >= 200,
                        f"vis={d['ctlVis']} w={cw}"))
         checks.append(("drawer in view", cx >= 0 and cx + cw <= vw + 1, f"{cx}+{cw}"))
-        # 341 px caps the overlay drawer. A docked drawer is a grid column and
-        # is allowed to be wider (348 px at 1024).
-        if vw <= 900:
-            checks.append(("drawer width sane", cw <= 341, f"{cw}px"))
+        # Phones use a full-width sheet. Only the tablet overlay leaves a
+        # backdrop visible. Docked desktop panels use a separate grid column.
+        if vw <= 600:
+            checks.append(("full-width phone sheet", cx == 0 and abs(cw - vw) <= 1, f"{cw}px at {cx}"))
+        elif vw <= 900:
+            checks.append(("tablet drawer width", abs(cw - min(vw * 0.86, 340)) <= 1, f"{cw}px"))
         sw_, cw_ = (d["ctlOverflowX"].split("/") + ["0"])[:2]
         checks.append(("drawer no h-overflow", sw_ == cw_, f"{sw_}/{cw_}"))
     if state == "closed":

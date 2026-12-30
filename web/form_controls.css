@@ -13,9 +13,25 @@
 
 .controls :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]), textarea) {
   min-width: 0;
+  font-size: 13.5px;
   border-color: var(--control-edge);
   border-radius: var(--control-radius);
   background: var(--control-fill);
+}
+.controls input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),
+#wifiSsidInput,
+#wifiPasswordInput,
+.controls .password-toggle {
+  height: var(--control-height);
+  min-height: var(--control-height);
+}
+.controls .password-row {
+  grid-template-columns: minmax(0, 1fr) var(--control-height);
+}
+.controls .password-toggle {
+  width: var(--control-height);
+  min-width: var(--control-height);
+  padding: 0;
 }
 .controls :is(input, textarea):focus-visible {
   border-color: var(--focus);
@@ -23,7 +39,9 @@
   outline-offset: 2px;
   box-shadow: none;
 }
-:where(.controls) .check { min-height: 36px; }
+:where(.controls) .check { min-height: var(--control-height); }
+/* Text-field padding otherwise expands the 16px square to a 26px box. */
+.controls .check input[type="checkbox"] { padding: 0; flex: none; }
 .controls .field-label { line-height: 1.4; }
 .controls .field-hint { overflow-wrap: anywhere; }
 
@@ -35,7 +53,7 @@
 }
 /* Keep layout dimensions for native form tooling, but expose only the themed
  * trigger to pointer, keyboard and assistive-technology users. */
-.controls select.select-native {
+.select-control select.select-native {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -54,7 +72,7 @@
   min-width: 0;
   min-height: var(--control-height);
   margin: 0;
-  padding: 7px 11px;
+  padding: 7px 12px;
   border: 1px solid var(--control-edge);
   border-radius: var(--control-radius);
   background: var(--control-fill);
@@ -121,15 +139,14 @@
 .select-group-label { font-weight: 600; }
 
 @media (pointer: coarse) {
-  :where(.controls) .check { min-height: 44px; }
-  .select-trigger { min-height: 44px; }
-  .select-option { min-height: 44px; }
+  :root { --control-height: 44px; --control-option-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .select-trigger, .select-trigger > svg { transition: none; }
 }
 
-@media (max-width: 900px) {
+@media (pointer: coarse), (max-width: 900px) {
+  .controls :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]), textarea),
   .select-trigger { font-size: 16px; }
   .select-listbox { font-size: 14px; }
 }

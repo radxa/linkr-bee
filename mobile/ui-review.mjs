@@ -1,5 +1,5 @@
 /*
- * UI review screenshots: the board page in every supported presentation.
+ * UI review screenshots of the board, or all tabs, event log and assistant.
  *
  * A frontend change is not reviewable from code alone. This script captures the
  * same surface at phone, tablet and desktop widths, in both themes and both
@@ -8,7 +8,7 @@
  *
  * Usage, from the repository root:
  *   sh tools/serve_web.sh 8090            # in another terminal
- *   cd mobile && node ui-review.mjs       # optional URL and --all for AI and terminal
+ *   cd mobile && node ui-review.mjs       # --all adds the other tabs, log and assistant
  *
  * Screenshots land in build-demo/ui-review/ (gitignored).
  */
@@ -54,25 +54,31 @@ try {
       const page = await context.newPage();
       await page.goto(`${base}/?demo=board`);
       await page.locator("#boardLedStatus").filter({ hasText: "001830" }).waitFor({ state: "visible" });
-      const file = new URL(
-        `${appearance.lang}-${appearance.theme}-${viewport.name}.png`,
-        outDir,
-      );
-      await page.screenshot({ path: fileURLToPath(file), animations: "disabled" });
-      console.log(`captured ${fileURLToPath(file)}`);
-      if (captureAll && (viewport.name === "desktop" || viewport.name === "phone")) {
-        const phone = viewport.name === "phone";
-        await page.locator(phone ? '[data-settings-target="ai"]' : '[data-rail-target="ai"]').click();
-        await page.locator("#agentSettings").waitFor({ state: "visible" });
-        const aiFile = new URL(`${appearance.lang}-${appearance.theme}-${viewport.name}-ai.png`, outDir);
-        await page.screenshot({ path: fileURLToPath(aiFile), animations: "disabled" });
-        console.log(`captured ${fileURLToPath(aiFile)}`);
-        if (phone) await page.locator("#drawerClose").click();
+      await page.locator("#boardSlotList .board-slot-row").first().waitFor({ state: "visible" });
+      await page.evaluate(() => document.fonts.ready);
+      const capture = async (suffix = "") => {
+        const name = `${appearance.lang}-${appearance.theme}-${viewport.name}${suffix}.png`;
+        const path = fileURLToPath(new URL(name, outDir));
+        await page.screenshot({ path, animations: "disabled" });
+        console.log(`captured ${path}`);
+      };
+      await capture();
+      if (captureAll) {
+        const drawer = await page.locator(".settings-tabs").isVisible();
+        const target = drawer ? "data-settings-target" : "data-rail-target";
+        for (const section of ["connection", "terminal", "network", "about", "ai"]) {
+          await page.locator(`[${target}="${section}"]`).click();
+          await page.locator(`[data-settings-page="${section}"]`).first().waitFor({ state: "visible" });
+          await capture(section === "terminal" ? "-serial" : `-${section}`);
+        }
+        if (drawer) await page.locator("#drawerClose").click();
         await page.locator("#eventLogBtn").click();
         await page.locator("#eventLogPanel").waitFor({ state: "visible" });
-        const termFile = new URL(`${appearance.lang}-${appearance.theme}-${viewport.name}-terminal.png`, outDir);
-        await page.screenshot({ path: fileURLToPath(termFile), animations: "disabled" });
-        console.log(`captured ${fileURLToPath(termFile)}`);
+        await capture("-terminal");
+        await page.locator("#eventLogClose").click();
+        await page.locator("#agentButton").click();
+        await page.locator("#agentQuestion").waitFor({ state: "visible" });
+        await capture("-assistant");
       }
       await context.close();
     }
