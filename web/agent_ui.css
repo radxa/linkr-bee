@@ -8,17 +8,33 @@
  * header controls. Reserve the full action labels before fitting the gear. */
 .agent-mode-countdown:empty,
 .agent-gear-label:has(.agent-mode-countdown:not(:empty)) .agent-gear-caption { display: none; }
-@media (max-width: 400px) {
-  .agent-header .agent-actions { flex: none; }
-  .agent-narrow .agent-heading { flex: 0 1 112px; container: agent-heading / inline-size; }
-  .agent-narrow .agent-gear { min-width: 0; width: 100%; gap: 4px; padding-inline: 6px; }
-}
-@container agent-heading (max-width: 98px) {
+/* Wider fallback fonts need the label to shrink inside the button instead of
+ * painting over the chevron or past the button edge. */
+.agent-gear-label { min-width: 0; overflow: hidden; }
+#agentActiveMode, #agentModeCountdown { max-width: 100%; overflow: hidden; }
+/* Narrow is a property of the assistant pane, not the window: a split pane on
+ * a wide desktop can be just as cramped as a phone. Drive the compact header
+ * from .agent-narrow so the container query below always has a box to size. */
+.agent-narrow .agent-header .agent-actions { flex: none; }
+.agent-narrow .agent-header .agent-actions > .btn { flex: 0 0 auto; white-space: nowrap; }
+.agent-narrow .agent-heading { flex: 0 1 112px; container: agent-heading / inline-size; }
+.agent-narrow .agent-gear { min-width: 0; width: 100%; gap: 4px; padding-inline: 6px; }
+/* Reserve the full label width before returning space to the decorative
+ * chevron, track or mode countdown as the header grows. */
+@container agent-heading (max-width: 109px) {
   .agent-gear-chevron { display: none; }
 }
-@container agent-heading (max-width: 84px) {
+@container agent-heading (max-width: 94px) {
+  .agent-narrow .agent-gear-caption { display: none; }
   .agent-gear-track { display: none; }
   .agent-narrow .agent-gear { padding-inline: 2px; justify-content: center; }
+}
+@container agent-heading (max-width: 71px) {
+  #agentActiveMode { font-size: 12px; }
+}
+@container agent-heading (max-width: 67px) {
+  #agentActiveMode { white-space: normal; }
+  #agentModeCountdown { display: none; }
 }
 .agent-messages { padding: 16px var(--agent-gutter); scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .agent-message { min-width: 0; margin: 0 0 20px; padding: 4px 0; border: 0; border-radius: 0; background: transparent; }

@@ -23,12 +23,37 @@ async function fixture(page) {
     };
     const host = { getConfig: () => ({ ...config }), getState: () => ({ ...state }), getAudit: () => [], async refreshState() { return { ...state }; } };
     window.__approvalState = state;
+    window.__approvalHost = host;
     window.__emitApprovalAction = (payload) => listeners.approvalAction?.(payload);
     window.__approvalUi = createMcpUi({ mount: document.querySelector('#mount'), getLang: () => 'en', host, getBridge: () => bridge });
     window.__askApproval = (name = 'request') => window.__approvalUi.requestApproval({ tool: 'wifi_scan', args: {}, summary: name, timeoutMs: 5000 }).then(result => { window.__approvalResults.push({ name, ...result }); return result; });
     window.__askCustom = (request) => window.__approvalUi.requestApproval(request).then(result => { window.__approvalResults.push(result); return result; });
   });
 }
+
+test('a refresh requested while refreshState is pending runs a trailing refresh before resolving', async ({ page }) => {
+  await fixture(page);
+  const result = await page.evaluate(async () => {
+    const host = window.__approvalHost;
+    const original = host.refreshState;
+    let calls = 0;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    host.refreshState = async () => {
+      calls += 1;
+      if (calls === 1) { await gate; return { ...window.__approvalState, foreground: false }; }
+      return { ...window.__approvalState, foreground: true };
+    };
+    const first = window.__approvalUi.refresh();
+    const second = window.__approvalUi.refresh();
+    await Promise.resolve();
+    release();
+    await Promise.all([first, second]);
+    host.refreshState = original;
+    return { calls, status: document.getElementById('mcpStatus')?.textContent || '' };
+  });
+  expect(result.calls).toBe(2);
+});
 
 test('concurrent approvals reserve the slot before the first native await', async ({ page }) => {
   await fixture(page);

@@ -169,7 +169,7 @@ const labels = {
   inspect_serial_execution: ["核查执行结果", "Inspect execution"],
 };
 
-export function createAgentPanel({ button, workspace, terminal, settings, bindingControl, accessory = null, readBoardPrompt = null, resident = null, openSettings, onOpen, onClose, onLayout, focusTerminal, getLang, getStatus, readLog, prepareInput, sendInput, onExecutionRecord = null, readExecutionEvents = null, onBusyChange = null }) {
+export function createAgentPanel({ button, workspace, terminal, settings, bindingControl, accessory = null, readBoardPrompt = null, resident = null, openSettings, onError = null, onOpen, onClose, onLayout, focusTerminal, getLang, getStatus, readLog, prepareInput, sendInput, onExecutionRecord = null, readExecutionEvents = null, onBusyChange = null }) {
   if (!available) return null;
   button.hidden = false;
   const text = (key) => labels[key]?.[getLang().startsWith("zh") ? 0 : 1] || key;
@@ -1435,8 +1435,10 @@ export function createAgentPanel({ button, workspace, terminal, settings, bindin
       // Do not summon the keyboard on entry; both panes should be visible.
       $("agentClose").focus({ preventScroll: true });
     } catch (error) {
+      const message = `${text("error")}${error?.message || ""}`;
       closePanel();
-      addMessage("assistant", `${text("error")}${error.message}`);
+      if (onError) onError(message);
+      else addMessage("assistant", message);
     } finally { opening = false; }
   }
   $("agentClose").addEventListener("click", closePanel);

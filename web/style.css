@@ -3097,17 +3097,11 @@ html:not(.settings-drawer-layout) :is(#drawerThemeButton, #drawerLangButton) { d
 .agent-terminal-peek:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
 @media (max-width: 380px) { .agent-header { gap: 4px; } .agent-header .agent-actions { gap: 4px; } .agent-header .btn { padding-inline: 8px; } }
 /* Four header actions leave each label less than its own width at 8px padding, and
- * a squeezed label reads as one character per row. Keep them at the normal
- * padding and let them hold their natural width; the mode selector is what gives
- * way on the narrowest phones (its 112px floor exists for the caption). */
-@media (max-width: 400px) {
-  .agent-header .btn { padding-inline: 10px; }
-  .agent-header .agent-actions > .btn { flex: 0 0 auto; white-space: nowrap; }
-}
-@media (max-width: 360px) {
-  .agent-narrow .agent-gear-caption { display: none; }
-  .agent-narrow .agent-gear { min-width: 0; padding-inline: 6px; }
-}
+ * a squeezed label reads as one character per row. Keyed to the assistant pane,
+ * not the window, so a narrow split pane on a wide desktop keeps the same
+ * header. The gear gives way through the container query in agent_ui.css. */
+.agent-narrow .agent-header .btn { padding-inline: 10px; }
+.agent-narrow .agent-header .agent-actions > .btn { flex: 0 0 auto; white-space: nowrap; }
 
 .agent-history { flex: 0 1 auto; min-height: 24px; max-height: 28%; overflow: auto; padding: 4px 10px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .agent-history summary { cursor: pointer; overflow-wrap: anywhere; }

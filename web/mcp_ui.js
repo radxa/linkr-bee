@@ -269,7 +269,8 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
   let pendingApproval = null;
   let approvalActionSubscription = null;
   let approvalCounter = 0;
-  let refreshInFlight = false;
+  let refreshInFlight = null;
+  let refreshAgain = false;
   let refreshTimer = null;
   let transientStatus = null;
   /* The banner normally lives in <body>; entering real fullscreen moves it
@@ -425,24 +426,33 @@ export function createMcpUi({ mount, getLang, host, getBridge = () => null }) {
     }
   }
 
-  async function refresh() {
-    if (refreshInFlight) return;
-    refreshInFlight = true;
-    try {
-      if (typeof host.refreshState === "function") state = await host.refreshState();
-      else state = host.getState();
-      config = host.getConfig();
-      render();
-      /* Android can pause the Activity without changing WebView visibility, and
-       * it can also resume without a stateChanged event reaching the WebView.
-       * Re-check the approval surface on every refresh as well. */
-      if (pendingApproval) {
-        if (await isAppHidden()) void notificationOnHide();
-        else void resurfacePendingApproval();
-      }
-    } finally {
-      refreshInFlight = false;
+  function refresh() {
+    if (refreshInFlight) {
+      refreshAgain = true;
+      return refreshInFlight;
     }
+    refreshInFlight = (async () => {
+      try {
+        do {
+          refreshAgain = false;
+          if (typeof host.refreshState === "function") state = await host.refreshState();
+          else state = host.getState();
+          config = host.getConfig();
+          render();
+          /* Android can pause the Activity without changing WebView visibility, and
+           * it can also resume without a stateChanged event reaching the WebView.
+           * Re-check the approval surface on every refresh as well. */
+          if (pendingApproval) {
+            if (await isAppHidden()) void notificationOnHide();
+            else void resurfacePendingApproval();
+          }
+        } while (refreshAgain);
+      } finally {
+        refreshInFlight = null;
+        refreshAgain = false;
+      }
+    })();
+    return refreshInFlight;
   }
 
   function readForm() {

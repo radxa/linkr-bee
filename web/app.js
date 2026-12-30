@@ -320,6 +320,7 @@ const state = {
     learning: false,
     polling: false,
     pollTimer: null,
+    pollSession: 0,
     learnDeadline: 0,
     lastIr: null,
     lastLed: null,
@@ -4692,22 +4693,29 @@ async function refreshBoardSlots({ quiet = true } = {}) {
 
 function stopBoardLearnPolling() {
   if (state.board.pollTimer) {
-    clearInterval(state.board.pollTimer);
+    clearTimeout(state.board.pollTimer);
     state.board.pollTimer = null;
   }
   state.board.polling = false;
   state.board.learning = false;
+  state.board.pollSession += 1;
 }
 
 function startBoardLearnPolling() {
   stopBoardLearnPolling();
+  const session = state.board.pollSession;
   state.board.polling = true;
-  state.board.pollTimer = setInterval(pollBoardLearn, 500);
-  pollBoardLearn();
+  const tick = async () => {
+    if (!state.board.polling || session !== state.board.pollSession) return;
+    await pollBoardLearn(session);
+    if (!state.board.polling || session !== state.board.pollSession) return;
+    state.board.pollTimer = setTimeout(tick, 500);
+  };
+  void tick();
 }
 
-async function pollBoardLearn() {
-  if (!state.board.polling) return;
+async function pollBoardLearn(session) {
+  if (!state.board.polling || session !== state.board.pollSession) return;
   if (!boardUsable()) {
     stopBoardLearnPolling();
     boardStatus(elements.boardLearnStatus, t("boardLearnFailed"), "error");
@@ -4720,10 +4728,14 @@ async function pollBoardLearn() {
     return;
   }
   const status = await refreshBoardIr();
+  if (!state.board.polling || session !== state.board.pollSession) return;
   if (!status) return;
   if (!status.learning.active) {
     stopBoardLearnPolling();
+    const stoppedSession = state.board.pollSession;
     await refreshBoardSlots();
+    /* A quick Stop→Start while slots were refreshing owns the status now. */
+    if (state.board.pollSession !== stoppedSession) return;
     const slot = Number(elements.boardLearnSlot.value || 0);
     const saved = (state.board.slotEdges[slot] || 0) > 0;
     boardStatus(elements.boardLearnStatus,
@@ -8339,6 +8351,7 @@ function init() {
       scan: scanWifi,
     },
     openSettings: openAgentSettings,
+    onError: (message) => toast(message, "error"),
     onClose: syncSidebarForViewport,
     workspace: $("terminalWorkspace"), terminal: elements.terminalCard,
     onLayout: scheduleFit,
