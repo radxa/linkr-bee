@@ -1102,7 +1102,8 @@ export function createMcpHost(deps = {}) {
     } catch (error) {
       lastError = `Could not read the MCP server state: ${error.message}`;
     }
-    notifyChange();
+    /* The caller already asked for a fresh snapshot and will render it; firing
+     * onChange here would re-enter that caller's in-flight refresh forever. */
     return getState();
   }
 

@@ -157,6 +157,25 @@ test("desktop keeps the rail visible while the terminal AI assistant is open", a
   await context.close();
 });
 
+test("desktop 1440 keeps the compact container query on a narrow assistant pane", async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, isMobile: false, hasTouch: false });
+  const page = await context.newPage();
+  await page.goto("/?demo=board");
+  await page.waitForSelector("#agentButton");
+  await page.locator("#agentButton").click();
+  await expect(page.locator("#agentPanel")).toBeVisible();
+  /* The panel is measured after the split settles, so wait for the narrow
+   * class instead of reading it in the same frame the panel becomes visible. */
+  await expect(page.locator("#agentPanel")).toHaveClass(/agent-narrow/);
+  const compact = await page.locator("#agentPanel").evaluate((panel) => ({
+    narrow: panel.classList.contains("agent-narrow"),
+    container: getComputedStyle(panel.querySelector(".agent-heading")).containerType,
+    overflow: panel.scrollWidth <= panel.clientWidth + 1,
+  }));
+  expect(compact).toEqual({ narrow: true, container: "inline-size", overflow: true });
+  await context.close();
+});
+
 test("settings tabs navigate by keyboard and skip unavailable sections", async ({ page }) => {
   await openBoard(page, 390, 844);
   const tab = name => page.locator(`.settings-tab[data-settings-target="${name}"]`);

@@ -290,6 +290,48 @@ test("learning polls the board and stores the frame in the selected slot", async
     .toEqual(expect.arrayContaining(["@r play 0", "@r delete 0"]));
 });
 
+test("a stale learning poll cannot stop a restarted capture", async ({ page }) => {
+  await openApp(page);
+  await mockBoard(page, { learning: true });
+  await page.evaluate(() => {
+    window.boardScript["@r?"] = () => window.__boardPollHandler
+      ? window.__boardPollHandler()
+      : "OK ir rx=on frames=0 repeats=0 glitches=0 last=none learn=idle,slots=0/8";
+  });
+  await openBoardPage(page);
+  await page.evaluate(() => {
+    let release;
+    window.__firstPollGate = new Promise(resolve => { release = resolve; });
+    window.__releaseFirstPoll = release;
+    window.__pollCalls = 0;
+    window.__boardPollHandler = async () => {
+      const call = ++window.__pollCalls;
+      if (call === 1) {
+        await window.__firstPollGate;
+        return "OK ir rx=on frames=0 repeats=0 glitches=0 last=none learn=idle,slots=0/8";
+      }
+      return "OK ir rx=on frames=0 repeats=0 glitches=0 last=none learn=active,slot=0,edges=30";
+    };
+  });
+  await page.locator("#boardLearnStart").tap();
+  await expect.poll(() => page.evaluate(() => window.__pollCalls)).toBe(1);
+  await page.locator("#boardLearnStop").tap();
+  await expect.poll(() => page.evaluate(() => window.boardCommands)).toContain("@r learn stop");
+  await page.locator("#boardLearnStart").tap();
+  await expect.poll(() => page.evaluate(() => window.boardCommands
+    .filter(command => command === "@r learn").length)).toBe(2);
+  await expect.poll(() => page.evaluate(() => window.__pollCalls)).toBeGreaterThanOrEqual(2);
+  await page.evaluate(() => window.__releaseFirstPoll());
+  await page.waitForTimeout(100);
+  /* The restarted capture still polls; completing it stores the frame. */
+  await page.evaluate(() => {
+    window.__boardPollHandler = () =>
+      "OK ir rx=on frames=2 repeats=0 glitches=0 last=addr=0x0004,cmd=0x08,ext=no learn=idle,slots=1/8";
+    window.boardLearn = "done";
+  });
+  await expect(page.locator("#boardLearnStatus")).toContainText(/Saved to slot 0|已保存到槽位 0/, { timeout: 5_000 });
+});
+
 test("hardware a board does not have is removed, and prompts live on the AI page", async ({ page }) => {
   await openApp(page);
   await mockBoard(page, { replies: {

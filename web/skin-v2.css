@@ -1086,8 +1086,12 @@ html.settings-drawer-layout .settings-tabs,
   container: connection-actions / inline-size;
 }
 
-@container connection-actions (max-width: 264px) {
+/* Below 300px the six English actions cannot keep both a decorative icon and
+ * a single-line label. Drop the icon and tighten the gutter so every row stays
+ * at one shared control height instead of one label wrapping alone. */
+@container connection-actions (max-width: 300px) {
   .btn:lang(en) > svg { display: none; }
+  .controls .btn-grid .btn { padding-inline: 6px; }
 }
 
 /* LAN has no device picker, leaving an odd number of actions. */
@@ -2360,6 +2364,7 @@ html.settings-drawer-layout .app-shell.sidebar-open .controls {
  * same workbench grid, one quiet status line per action group. */
 .board-card {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -2571,6 +2576,7 @@ html.settings-drawer-layout .app-shell.sidebar-open .controls {
 
 .board-learn-row {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -2582,6 +2588,10 @@ html.settings-drawer-layout .app-shell.sidebar-open .controls {
 
 .board-subsection {
   display: grid;
+  /* A long selected slot name sets the select's min-content width; keep that
+   * intrinsic width from widening the grid past the card's content box. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 10px;
   padding-top: 14px;
   border-top: 1px solid var(--line-soft);
