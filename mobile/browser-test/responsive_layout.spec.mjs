@@ -164,6 +164,9 @@ test("desktop 1440 keeps the compact container query on a narrow assistant pane"
   await page.waitForSelector("#agentButton");
   await page.locator("#agentButton").click();
   await expect(page.locator("#agentPanel")).toBeVisible();
+  /* The panel is measured after the split settles, so wait for the narrow
+   * class instead of reading it in the same frame the panel becomes visible. */
+  await expect(page.locator("#agentPanel")).toHaveClass(/agent-narrow/);
   const compact = await page.locator("#agentPanel").evaluate((panel) => ({
     narrow: panel.classList.contains("agent-narrow"),
     container: getComputedStyle(panel.querySelector(".agent-heading")).containerType,
