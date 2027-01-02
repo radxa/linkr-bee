@@ -6,8 +6,13 @@
 
 use super::config::Storage;
 use super::redact::redact_task_text;
+use super::report::ReportExecution;
 
 pub const TASKS_KEY: &str = "linkr-agent-tasks-v1";
+/// Reports reuse plans and target executions after a restart. They are kept
+/// under their own key so the minimal flat task record stays readable.
+pub const TASK_TRACES_KEY: &str = "linkr-agent-task-traces-v1";
+const TRACE_EXECUTIONS_LIMIT: usize = 64;
 
 /// How many tasks one device keeps: the newest this many, oldest dropped
 /// first. Counted per device rather than across the shelf, because the shelf
@@ -125,10 +130,11 @@ impl<S: Storage> TaskStore<S> {
                 updated_at: t.updated_at,
                 goal: t.goal,
                 summary: t.summary,
-                status: if t.status == "running" {
-                    "interrupted".to_string()
-                } else {
-                    t.status
+                status: match t.status.as_str() {
+                    "running" | "asking" | "typing" | "awaiting" => {
+                        "interrupted".to_string()
+                    }
+                    _ => t.status,
                 },
             })
             .collect()
@@ -166,6 +172,29 @@ impl<S: Storage> TaskStore<S> {
         self.storage.set(TASKS_KEY, &serde_json_like_tasks(&kept));
     }
 
+    /// Replace one device's stored tasks with exactly `tasks` (newest first).
+    ///
+    /// The view may keep a live older task when it trims past the cap, while
+    /// `save` always evicts the oldest stored record. Rewriting the device's
+    /// slice after a trim keeps the two views of history identical instead of
+    /// letting a restart resurrect a task that was trimmed or lose one that
+    /// the view still shows.
+    pub fn replace_device_tasks(&mut self, device_key: &str, tasks: &[TaskRecord]) {
+        let mut data = self.read();
+        data.retain(|task| task.device_key != device_key);
+        for task in tasks.iter().rev().take(TASKS_PER_DEVICE) {
+            data.push(RawTask {
+                id: task.id.clone(),
+                device_key: device_key.to_string(),
+                updated_at: task.updated_at,
+                goal: redact_task_text(&task.goal),
+                summary: redact_task_text(&task.summary),
+                status: task.status.clone(),
+            });
+        }
+        self.storage.set(TASKS_KEY, &serde_json_like_tasks(&data));
+    }
+
     pub fn clear(&mut self, device_key: &str) {
         let data = self.read();
         let kept: Vec<RawTask> = data
@@ -174,6 +203,207 @@ impl<S: Storage> TaskStore<S> {
             .collect();
         self.storage.set(TASKS_KEY, &serde_json_like_tasks(&kept));
     }
+
+    fn read_traces(&self) -> Vec<RawTrace> {
+        self.storage
+            .get(TASK_TRACES_KEY)
+            .and_then(|raw| parse_traces(&raw))
+            .unwrap_or_default()
+    }
+
+    /// Save one task's plan and execution report records. Both are bounded and
+    /// redacted before hitting the file, like the task summary itself.
+    pub fn save_trace(
+        &mut self,
+        device_key: &str,
+        task_id: &str,
+        plan: &[PlanStep],
+        executions: &[ReportExecution],
+    ) {
+        if device_key.is_empty() || task_id.is_empty() {
+            return;
+        }
+        let mut data = self.read_traces();
+        data.retain(|trace| !(trace.device_key == device_key && trace.task_id == task_id));
+        if !plan.is_empty() || !executions.is_empty() {
+            let plan = plan.iter().take(8).cloned().collect::<Vec<_>>();
+            let skip = executions.len().saturating_sub(TRACE_EXECUTIONS_LIMIT);
+            let executions = executions.iter().skip(skip).cloned().collect::<Vec<_>>();
+            data.push(RawTrace {
+                device_key: device_key.to_string(),
+                task_id: task_id.to_string(),
+                plan,
+                executions,
+            });
+        }
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut kept: Vec<RawTrace> = Vec::new();
+        for trace in data.into_iter().rev() {
+            let count = seen.entry(trace.device_key.clone()).or_default();
+            if *count < TASKS_PER_DEVICE {
+                *count += 1;
+                kept.push(trace);
+            }
+        }
+        kept.reverse();
+        if kept.is_empty() {
+            self.storage.remove(TASK_TRACES_KEY);
+        } else {
+            self.storage
+                .set(TASK_TRACES_KEY, &serde_json_like_traces(&kept));
+        }
+    }
+
+    pub fn load_traces(&self, device_key: &str) -> Vec<(String, Vec<PlanStep>, Vec<ReportExecution>)> {
+        self.read_traces()
+            .into_iter()
+            .filter(|trace| trace.device_key == device_key)
+            .map(|trace| (trace.task_id, trace.plan, trace.executions))
+            .collect()
+    }
+
+    pub fn clear_trace(&mut self, device_key: &str, task_id: &str) {
+        let mut data = self.read_traces();
+        let before = data.len();
+        data.retain(|trace| !(trace.device_key == device_key && trace.task_id == task_id));
+        if data.len() == before {
+            return;
+        }
+        if data.is_empty() {
+            self.storage.remove(TASK_TRACES_KEY);
+        } else {
+            self.storage
+                .set(TASK_TRACES_KEY, &serde_json_like_traces(&data));
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RawTrace {
+    device_key: String,
+    task_id: String,
+    plan: Vec<PlanStep>,
+    executions: Vec<ReportExecution>,
+}
+
+fn serde_json_like_traces(traces: &[RawTrace]) -> String {
+    let items: Vec<String> = traces
+        .iter()
+        .map(|trace| {
+            let plan = trace
+                .plan
+                .iter()
+                .map(|step| {
+                    format!(
+                        "{{\"title\":{},\"status\":{},\"verification\":{},\"nextAction\":{}}}",
+                        json_string(&redact_task_text(&step.title)),
+                        json_string(&redact_task_text(&step.status)),
+                        json_string(&redact_task_text(&step.verification)),
+                        json_string(&redact_task_text(&step.next_action)),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            let executions = trace
+                .executions
+                .iter()
+                .map(|record| {
+                    let evidence: String = record.evidence.chars().take(2000).collect();
+                    format!(
+                        "{{\"id\":{},\"payload\":{},\"delivery\":{},\"executionStatus\":{},\"exitCode\":{},\"observation\":{},\"error\":{},\"downloadPath\":{},\"downloadBytes\":{},\"downloadSha256\":{},\"evidence\":{}}}",
+                        json_string(&redact_task_text(&record.id)),
+                        json_string(&redact_task_text(&record.payload)),
+                        json_string(&redact_task_text(&record.delivery)),
+                        json_string(&redact_task_text(&record.execution_status)),
+                        json_string(&record.exit_code.map(|v| v.to_string()).unwrap_or_default()),
+                        json_string(&redact_task_text(&record.observation)),
+                        json_string(&redact_task_text(&record.error)),
+                        json_string(&redact_task_text(&record.download_path)),
+                        json_string(&record.download_bytes.map(|v| v.to_string()).unwrap_or_default()),
+                        json_string(&redact_task_text(&record.download_sha256)),
+                        json_string(&redact_task_text(&evidence)),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "{{\"deviceKey\":{},\"taskId\":{},\"plan\":{},\"executions\":{}}}",
+                json_string(&trace.device_key),
+                json_string(&trace.task_id),
+                json_string(&format!("[{plan}]")),
+                json_string(&format!("[{executions}]")),
+            )
+        })
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
+fn parse_traces(raw: &str) -> Option<Vec<RawTrace>> {
+    let entries = parse_json_array(raw)?;
+    Some(
+        entries
+            .into_iter()
+            .map(|obj| {
+                let device_key = obj.get("deviceKey").cloned().unwrap_or_default();
+                let task_id = obj.get("taskId").cloned().unwrap_or_default();
+                let mut plan = Vec::new();
+                if let Some(raw_plan) = obj.get("plan") {
+                    if let Some(steps) = parse_json_array(raw_plan) {
+                        for step in steps.into_iter().take(8) {
+                            plan.push(PlanStep {
+                                title: step.get("title").cloned().unwrap_or_default(),
+                                status: step
+                                    .get("status")
+                                    .cloned()
+                                    .filter(|s| {
+                                        matches!(
+                                            s.as_str(),
+                                            "pending" | "in_progress" | "completed" | "blocked"
+                                        )
+                                    })
+                                    .unwrap_or_else(|| "pending".to_string()),
+                                verification: step.get("verification").cloned().unwrap_or_default(),
+                                next_action: step.get("nextAction").cloned().unwrap_or_default(),
+                            });
+                        }
+                    }
+                }
+                let mut executions = Vec::new();
+                if let Some(raw_executions) = obj.get("executions") {
+                    if let Some(items) = parse_json_array(raw_executions) {
+                        let skip = items.len().saturating_sub(TRACE_EXECUTIONS_LIMIT);
+                        for item in items.into_iter().skip(skip) {
+                            let field = |name: &str| {
+                                item.get(name).cloned().unwrap_or_default()
+                            };
+                            let exit_code = field("exitCode").parse::<i64>().ok();
+                            let download_bytes = field("downloadBytes").parse::<u64>().ok();
+                            executions.push(ReportExecution {
+                                id: field("id"),
+                                payload: field("payload"),
+                                delivery: field("delivery"),
+                                execution_status: field("executionStatus"),
+                                exit_code,
+                                observation: field("observation"),
+                                error: field("error"),
+                                download_path: field("downloadPath"),
+                                download_bytes,
+                                download_sha256: field("downloadSha256"),
+                                evidence: field("evidence"),
+                            });
+                        }
+                    }
+                }
+                RawTrace {
+                    device_key,
+                    task_id,
+                    plan,
+                    executions,
+                }
+            })
+            .filter(|trace| !trace.device_key.is_empty() && !trace.task_id.is_empty())
+            .collect(),
+    )
 }
 
 // A minimal, field-scoped JSON codec for the task store. Full JSON is out of
@@ -290,7 +520,7 @@ pub fn split_top_level(s: &str, sep: char) -> Vec<&str> {
     parts
 }
 
-fn parse_json_object(s: &str) -> Option<std::collections::BTreeMap<String, String>> {
+pub(crate) fn parse_json_object(s: &str) -> Option<std::collections::BTreeMap<String, String>> {
     let s = s.trim();
     if !s.starts_with('{') || !s.ends_with('}') {
         return None;
@@ -533,6 +763,144 @@ mod tests {
         store.clear("a");
         assert!(store.list("a").is_empty());
         assert_eq!(store.list("b").len(), 1);
+    }
+
+    #[test]
+    fn replacing_device_tasks_keeps_exactly_the_views_history() {
+        let mut store = TaskStore::new(MemStorage::default());
+        for i in 0..TASKS_PER_DEVICE {
+            store.save(&TaskRecord {
+                id: format!("t{i}"),
+                device_key: "a".to_string(),
+                updated_at: i as u64,
+                goal: format!("g{i}"),
+                summary: "s".to_string(),
+                status: "done".to_string(),
+            });
+        }
+        // Another device's records must survive the replacement.
+        store.save(&TaskRecord {
+            id: "b1".to_string(),
+            device_key: "b".to_string(),
+            updated_at: 0,
+            goal: "g".to_string(),
+            summary: "s".to_string(),
+            status: "done".to_string(),
+        });
+        // Simulate the view keeping live t0 while evicting t1 in the middle.
+        let mut kept: Vec<TaskRecord> = (2..TASKS_PER_DEVICE)
+            .rev()
+            .map(|i| TaskRecord {
+                id: format!("t{i}"),
+                device_key: "a".to_string(),
+                updated_at: i as u64,
+                goal: format!("g{i}"),
+                summary: "s".to_string(),
+                status: "done".to_string(),
+            })
+            .collect();
+        kept.push(TaskRecord {
+            id: "t0".to_string(),
+            device_key: "a".to_string(),
+            updated_at: 0,
+            goal: "g0".to_string(),
+            summary: "s".to_string(),
+            status: "asking".to_string(),
+        });
+        store.replace_device_tasks("a", &kept);
+        let a = store.list("a");
+        assert_eq!(a.len(), TASKS_PER_DEVICE - 1);
+        assert_eq!(a[0].id, "t19");
+        assert_eq!(a.last().unwrap().id, "t0");
+        assert!(!a.iter().any(|task| task.id == "t1"));
+        assert_eq!(store.list("b").len(), 1);
+    }
+
+    fn step(title: &str) -> PlanStep {
+        PlanStep {
+            title: title.to_string(),
+            status: "completed".to_string(),
+            verification: "checked".to_string(),
+            next_action: String::new(),
+        }
+    }
+
+    fn execution(index: usize, payload: &str) -> ReportExecution {
+        ReportExecution {
+            id: format!("e{index}"),
+            payload: payload.to_string(),
+            delivery: "sent".to_string(),
+            execution_status: "completed".to_string(),
+            exit_code: Some(0),
+            observation: "ok".to_string(),
+            error: String::new(),
+            download_path: String::new(),
+            download_bytes: Some(1),
+            download_sha256: String::new(),
+            evidence: format!("evidence {index}"),
+        }
+    }
+
+    #[test]
+    fn traces_round_trip_redact_and_bound_plan_and_executions() {
+        let mut store = TaskStore::new(MemStorage::default());
+        let plan: Vec<PlanStep> = (0..10).map(|i| step(&format!("step {i}"))).collect();
+        let mut executions: Vec<ReportExecution> = (0..70)
+            .map(|i| execution(i, &format!("cmd {i}")))
+            .collect();
+        executions[69].payload = "password: hunter2".to_string();
+        executions[69].evidence = "Bearer secret-token".to_string();
+        store.save_trace("board-a", "t1", &plan, &executions);
+
+        let rendered = store.storage.0.get(TASK_TRACES_KEY).expect("a trace");
+        assert!(!rendered.contains("hunter2"), "{rendered}");
+        assert!(!rendered.contains("secret-token"), "{rendered}");
+
+        let loaded = store.load_traces("board-a");
+        assert_eq!(loaded.len(), 1);
+        let (task_id, plan, executions) = &loaded[0];
+        assert_eq!(task_id, "t1");
+        assert_eq!(plan.len(), 8, "plans are capped at eight steps");
+        assert_eq!(plan[0].title, "step 0");
+        assert_eq!(executions.len(), 64, "executions are capped at 64");
+        assert_eq!(executions[0].id, "e6");
+        assert_eq!(executions.last().unwrap().id, "e69");
+        assert_eq!(executions.last().unwrap().exit_code, Some(0));
+        assert_eq!(executions.last().unwrap().download_bytes, Some(1));
+
+        // Saving an empty trace removes the entry and its key.
+        store.save_trace("board-a", "t1", &[], &[]);
+        assert!(store.load_traces("board-a").is_empty());
+        assert!(!store.storage.0.contains_key(TASK_TRACES_KEY));
+    }
+
+    #[test]
+    fn traces_are_scoped_cleared_and_capped_per_device() {
+        let mut store = TaskStore::new(MemStorage::default());
+        for i in 0..(TASKS_PER_DEVICE + 3) {
+            store.save_trace("a", &format!("t{i}"), &[step(&format!("p{i}"))], &[]);
+        }
+        store.save_trace("b", "b1", &[step("other")], &[]);
+        let a = store.load_traces("a");
+        assert_eq!(a.len(), TASKS_PER_DEVICE);
+        assert_eq!(a[0].0, "t3");
+        assert_eq!(a.last().map(|t| t.0.as_str()), Some("t22"));
+        let b = store.load_traces("b");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].0, "b1");
+
+        store.clear_trace("a", "t10");
+        assert_eq!(store.load_traces("a").len(), TASKS_PER_DEVICE - 1);
+        assert!(!store.load_traces("a").iter().any(|t| t.0 == "t10"));
+        assert_eq!(store.load_traces("b").len(), 1, "other device untouched");
+
+        store.clear_trace("a", "missing");
+        assert_eq!(store.load_traces("a").len(), TASKS_PER_DEVICE - 1);
+        for i in 0..TASKS_PER_DEVICE {
+            store.clear_trace("a", &format!("t{}", i + 3));
+        }
+        assert!(store.load_traces("a").is_empty());
+        assert_eq!(store.load_traces("b").len(), 1);
     }
 
     /// The writer spells a control character `\uXXXX`; the reader has to read

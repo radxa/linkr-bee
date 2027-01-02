@@ -83,10 +83,7 @@ mod tests {
     use crate::agent::runtime::ChatRole;
 
     fn turn(role: ChatRole, text: &str) -> ChatMessage {
-        ChatMessage {
-            role,
-            content: text.to_string(),
-        }
+        ChatMessage::new(role, text)
     }
 
     /// The numbers the runtime actually uses, checked against the web build's

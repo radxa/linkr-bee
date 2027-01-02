@@ -924,6 +924,8 @@ pub struct App {
     /// dropped the first one's channel — the reply the user was waiting for,
     /// lost silently.
     pub agent_replies: Vec<crate::agent::runtime::PendingReply>,
+    /// Live model task state for runs that may call tools, keyed by task id.
+    pub agent_runs: Vec<crate::agent::tools::AgentRun>,
     /// The device's own output, as the serial pane shows it.
     pub terminal: TerminalPane,
     pub terminal_replies_enabled: bool,
@@ -988,6 +990,18 @@ pub struct App {
     /// it, and carrying it into the next one would send a stranger your
     /// keystrokes.
     pub pending_line: String,
+    /// Pending console input composed by the assistant through `send_serial_input`
+    /// and captured commands, used for serial approval review.
+    pub agent_gate_pending: String,
+    /// Monotonic device/session generation for in-flight agent runs. A device
+    /// switch increments it so a run from the previous device cannot file a
+    /// result or start another model turn against the new device.
+    pub agent_generation: u64,
+    /// Monotonic fallback id for tool execution trace records.
+    pub agent_trace_seq: u64,
+    /// Bumped whenever a notice is pushed or expires, so the pump can report
+    /// that the screen needs a repaint even when nothing else moved.
+    pub notice_revision: u64,
     /// Whether the target's output is kept as well as painted.
     ///
     /// Off by default, because a terminal pane is already a copy of everything
@@ -1114,6 +1128,7 @@ impl Default for App {
             desktop_clipboard: false,
             agent_client: None,
             agent_replies: Vec::new(),
+            agent_runs: Vec::new(),
             terminal: TerminalPane::new(),
             terminal_replies_enabled: std::env::var("LINKR_TERMINAL_REPLIES").as_deref() != Ok("0"),
             geometry: crate::serial::geometry::TerminalGeometrySync::new(80, 24),
@@ -1122,6 +1137,10 @@ impl Default for App {
             escape: 0x1d,
             line_mode: false,
             pending_line: String::new(),
+            agent_gate_pending: String::new(),
+            agent_generation: 0,
+            agent_trace_seq: 0,
+            notice_revision: 0,
             trace: crate::trace::ByteTrace::none(),
             trace_file: None,
             collect_output: false,
@@ -1436,17 +1455,24 @@ impl App {
         while self.log.len() > MAX_LOG {
             self.log.remove(0);
         }
+        self.notice_revision = self.notice_revision.wrapping_add(1);
     }
 
     /// Take every toast whose time is up off the screen, oldest first, so the
     /// last one leaving takes the box with it. The log keeps every word; this
     /// is only about the corner. Takes `now` so a test can watch a stack empty
     /// without sleeping through it.
-    pub fn expire_notices(&mut self, now: Instant) {
+    pub fn expire_notices(&mut self, now: Instant) -> bool {
+        let mut changed = false;
         while self.toast_until.first().is_some_and(|until| *until <= now) {
             self.toast_until.remove(0);
             self.notices.remove(0);
+            changed = true;
         }
+        if changed {
+            self.notice_revision = self.notice_revision.wrapping_add(1);
+        }
+        changed
     }
 
     /// Close the unattended window when its time is up, and say so.
@@ -1455,12 +1481,12 @@ impl App {
     /// notice the deadline passing; the pump is the one clock every caller
     /// ticks. Takes `now` so a test can watch it elapse without sleeping
     /// through the window.
-    pub fn expire_full_auto(&mut self, now: Instant) {
+    pub fn expire_full_auto(&mut self, now: Instant) -> bool {
         let Some(until) = self.assistant.full_auto_until else {
-            return;
+            return false;
         };
         if now < until {
-            return;
+            return false;
         }
         self.assistant.full_auto_until = None;
         if self.assistant.mode == Some(crate::exec::executor::Mode::FullAuto) {
@@ -1471,6 +1497,7 @@ impl App {
             text,
             level: NoticeLevel::Warn,
         });
+        true
     }
 
     /// Whether a modal has taken the keyboard, so the event loop can route the
@@ -2253,7 +2280,7 @@ impl App {
     /// The dial is quiet because the link coming up is announced as a
     /// *restoration*, below, and not as a fresh connection — the sentence
     /// belongs to the event and not to the mechanism that produced it.
-    fn drive_reconnect(&mut self, now: Instant) {
+    fn drive_reconnect(&mut self, now: Instant) -> bool {
         let Some((due, in_flight, attempt, dial)) = self.reconnecting.as_ref().map(|state| {
             (
                 state.due,
@@ -2262,17 +2289,17 @@ impl App {
                 state.dial.clone(),
             )
         }) else {
-            return;
+            return false;
         };
         if self.session.is_live() {
             // Something brought the link back outside this machinery — a
             // link the user opened, most likely — so there is nothing left to
             // drive.
             self.cancel_reconnect();
-            return;
+            return true;
         }
         if in_flight || self.dialing.is_some() || now < due {
-            return;
+            return false;
         }
         let attempt = attempt + 1;
         let total = AUTO_RECONNECT_DELAYS.len();
@@ -2285,12 +2312,13 @@ impl App {
             level: NoticeLevel::Info,
         });
         if !self.start_dial(&dial, true) {
-            return;
+            return true;
         }
         if let Some(state) = self.reconnecting.as_mut() {
             state.attempt = attempt;
             state.in_flight = true;
         }
+        true
     }
 
     /// File a failed automatic attempt: wait again, or give up.
@@ -2599,13 +2627,13 @@ impl App {
     ///
     /// Called from the pump, so the frame shows the link coming up on the same
     /// beat the rest of the session moves on.
-    fn poll_dial(&mut self) {
+    fn poll_dial(&mut self) -> bool {
         let Some(job) = self.dialing.as_ref() else {
-            return;
+            return false;
         };
         let outcome = match job.rx.try_recv() {
             Ok(outcome) => outcome,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 Err(io::Error::other("the dial thread ended without an answer"))
             }
@@ -2619,7 +2647,7 @@ impl App {
                 self.state = ConnectionState::Disconnected;
                 self.transport_locked = self.transport_pinned;
             }
-            return;
+            return true;
         }
         match outcome {
             Ok(opened) => {
@@ -2660,6 +2688,7 @@ impl App {
                 }
             }
         }
+        true
     }
 
     /// Hang up, and say so once. Announcing it here rather than in the pump is
@@ -2754,7 +2783,7 @@ impl App {
     /// A reply nobody is waiting for is dropped rather than applied to the
     /// newest task: a stale answer filed against the wrong question is worse
     /// than none, because it reads as though the model said it.
-    pub fn drain_agent_replies(&mut self) {
+    pub fn drain_agent_replies(&mut self) -> bool {
         // Taken out so the store can be borrowed while the channels are read,
         // and so a channel that is still live goes back rather than being
         // replaced by the next one's.
@@ -2797,6 +2826,8 @@ impl App {
             }
         }
 
+        let changed = !arrived.is_empty();
+        let mut lost_awaiting = false;
         for (task_id, progress) in arrived {
             let Some(found) = self
                 .assistant
@@ -2805,35 +2836,624 @@ impl App {
                 .find(|task| task.id == task_id)
                 .cloned()
             else {
+                // The task record was evicted or its conversation was switched
+                // away: its run and trace state must not linger either.
+                self.agent_runs.retain(|run| run.task_id != task_id);
+                self.assistant.task_chat.retain(|(id, _)| id != &task_id);
+                self.assistant.task_plans.retain(|(id, _)| id != &task_id);
+                self.assistant
+                    .task_executions
+                    .retain(|(id, _)| id != &task_id);
+                let key = self.agent_device_key();
+                if let Some(store) = self.agent_store.as_mut() {
+                    crate::agent::tasks::TaskStore::new(store).clear_trace(&key, &task_id);
+                }
+                if self.assistant.awaiting_task.as_deref() == Some(task_id.as_str()) {
+                    self.assistant.awaiting = None;
+                    self.assistant.awaiting_task = None;
+                    lost_awaiting = true;
+                }
                 continue;
             };
 
-            // A delta is the reply arriving, so it goes into the summary the
-            // view already paints: the answer is typed out as the model writes
-            // it, which is the whole point of asking for a stream.
-            let crate::agent::runtime::Progress::Delta(delta) = &progress else {
-                // `Done` and `Failed` are the end of the answer, and both go
-                // through the closing path below.
-                Self::finish(self, &found, progress);
-                continue;
+            match progress {
+                crate::agent::runtime::Progress::Delta(delta) => {
+                    // A delta is the reply arriving, so it goes into the summary
+                    // the view already paints: the answer is typed out as the
+                    // model writes it, which is the whole point of a stream.
+                    if let Some(slot) = self
+                        .assistant
+                        .tasks
+                        .iter_mut()
+                        .find(|task| task.id == task_id)
+                    {
+                        self.assistant.select = None;
+                        slot.summary.push_str(&delta);
+                        if slot.status == "asking" {
+                            slot.status = "typing".to_string();
+                        }
+                    }
+                    if let Some(run) = self
+                        .agent_runs
+                        .iter_mut()
+                        .find(|run| run.task_id == task_id)
+                    {
+                        run.turn_text.push_str(&delta);
+                    }
+                }
+                crate::agent::runtime::Progress::ToolCalls {
+                    calls,
+                    usage,
+                    thinking,
+                } => {
+                    self.handle_tool_calls(&task_id, &calls, &usage, thinking);
+                }
+                other => {
+                    self.agent_runs.retain(|run| run.task_id != task_id);
+                    Self::finish(self, &found, other);
+                }
+            }
+        }
+        if lost_awaiting {
+            self.expose_next_approval();
+        }
+        changed
+    }
+
+    /// The model asked for tools: remember its call turn, then run them (or
+    /// pause for approval).
+    fn handle_tool_calls(
+        &mut self,
+        task_id: &str,
+        calls: &[crate::agent::runtime::ToolCall],
+        usage: &crate::agent::usage::Usage,
+        thinking: Vec<crate::agent::runtime::ThinkingBlock>,
+    ) {
+        let Some(index) = self.agent_runs.iter().position(|run| run.task_id == task_id) else {
+            let Some(found) = self
+                .assistant
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .cloned()
+            else {
+                return;
             };
-            if let Some(slot) = self
+            Self::finish(
+                self,
+                &found,
+                crate::agent::runtime::Progress::Failed(crate::agent::runtime::Failure::Malformed),
+            );
+            return;
+        };
+        let mut run = self.agent_runs.remove(index);
+        if let Some(chat_id) = self
+            .assistant
+            .task_chat
+            .iter()
+            .find(|(task, _)| task == task_id)
+            .map(|(_, chat)| *chat)
+        {
+            if let Some(chat) = self.assistant.chats.iter_mut().find(|c| c.id == chat_id) {
+                let running = crate::agent::usage::Usage {
+                    input: chat.usage.0,
+                    output: chat.usage.1,
+                    ..crate::agent::usage::Usage::default()
+                };
+                let merged = crate::agent::usage::add_usage(&running, usage);
+                chat.usage = (merged.input, merged.output);
+            }
+        }
+        if calls.is_empty() {
+            let Some(found) = self
+                .assistant
+                .tasks
+                .iter()
+                .find(|task| task.id == task_id)
+                .cloned()
+            else {
+                return;
+            };
+            Self::finish(
+                self,
+                &found,
+                crate::agent::runtime::Progress::Failed(crate::agent::runtime::Failure::Malformed),
+            );
+            return;
+        }
+        crate::agent::tools::push_assistant_call(&mut run, calls, thinking);
+        run.pending_calls = calls.to_vec();
+        self.drive_agent_run(run);
+    }
+
+    /// Run pending tool calls until one needs approval, the loop limit is hit,
+    /// or the next model turn has been submitted.
+    fn drive_agent_run(&mut self, mut run: crate::agent::tools::AgentRun) {
+        use crate::agent::tools::{MAX_TOOL_CALLS, MAX_TOOL_TURNS};
+        if run.generation != self.agent_generation {
+            return;
+        }
+        loop {
+            if run.generation != self.agent_generation {
+                return;
+            }
+            if run.turns > MAX_TOOL_TURNS || run.total_calls >= MAX_TOOL_CALLS {
+                self.agent_runs.retain(|other| other.task_id != run.task_id);
+                let text = if self.lang == crate::i18n::Lang::Zh {
+                    "\n\n[已达到工具调用上限，停止继续执行。]"
+                } else {
+                    "\n\n[Tool call limit reached; stopping here.]"
+                };
+                if let Some(task) = self
+                    .assistant
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == run.task_id)
+                {
+                    task.summary.push_str(text);
+                }
+                if let Some(found) = self
+                    .assistant
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == run.task_id)
+                    .cloned()
+                {
+                    Self::finish(
+                        self,
+                        &found,
+                        crate::agent::runtime::Progress::Done(
+                            crate::agent::usage::Usage::default(),
+                        ),
+                    );
+                }
+                return;
+            }
+            let Some(call) = run.pending_calls.first().cloned() else {
+                self.submit_agent_turn(run);
+                return;
+            };
+            if call.name == "ask_user" {
+                if let Some(question) = crate::agent::tools::question_for(&run, &call) {
+                    let task_id = run.task_id.clone();
+                    run.pending_question = Some(question);
+                    self.agent_runs.push(run);
+                    if let Some(task) = self
+                        .assistant
+                        .tasks
+                        .iter_mut()
+                        .find(|t| t.id == task_id)
+                    {
+                        task.status = "awaiting".to_string();
+                    }
+                    return;
+                }
+            }
+            if let Some(prompt) = crate::agent::tools::approval_for(self, &run, &call) {
+                let task_id = run.task_id.clone();
+                run.pending = Some(crate::agent::tools::PendingTool {
+                    task_id: task_id.clone(),
+                    call,
+                    prompt: prompt.clone(),
+                });
+                self.agent_runs.push(run);
+                if let Some(task) = self
+                    .assistant
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == task_id)
+                {
+                    task.status = "awaiting".to_string();
+                }
+                // Only one approval bar exists; another task pausing behind it
+                // keeps its pending call and is surfaced when the first is
+                // answered.
+                if self.assistant.awaiting.is_none() {
+                    self.assistant.awaiting = Some(prompt);
+                    self.assistant.awaiting_task = Some(task_id);
+                }
+                return;
+            }
+            run.pending_calls.remove(0);
+            if let Some(task) = self
                 .assistant
                 .tasks
                 .iter_mut()
-                .find(|task| task.id == task_id)
+                .find(|t| t.id == run.task_id)
             {
-                // The delta rewrites the answer the dock is showing, and the
-                // dock trims its rows to what is newest — every row moves. A
-                // run drawn over them no longer names what it highlighted.
-                self.assistant.select = None;
-                slot.summary.push_str(delta);
-                // Not "answered" yet: a partial reply is not a reply, and `Done`
-                // is what says the model finished.
-                if slot.status == "asking" {
-                    slot.status = "typing".to_string();
+                if task.status == "awaiting" || task.status == "typing" || task.status == "asking" {
+                    task.status = "asking".to_string();
                 }
             }
+            let result = crate::agent::tools::execute(self, &mut run, &call);
+            if run.generation != self.agent_generation {
+                // The device changed while the call was running; its result
+                // belongs to the old device and must not reach the new one.
+                return;
+            }
+            run.total_calls += 1;
+            crate::agent::tools::push_result(&mut run, &call, &result);
+            Self::append_tool_trace(self, &run.task_id, &run.plan, &call, &result);
+        }
+    }
+
+    fn append_tool_trace(
+        app: &mut App,
+        task_id: &str,
+        plan: &[crate::agent::tasks::PlanStep],
+        call: &crate::agent::runtime::ToolCall,
+        result: &str,
+    ) {
+        let args = crate::agent::tools::parse_arguments(&call.arguments).unwrap_or_default();
+        let summary_hint = match call.name.as_str() {
+            "send_serial_input" | "run_shell_command" => args
+                .get("command")
+                .or_else(|| args.get("text"))
+                .cloned()
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let line = if summary_hint.is_empty() {
+            format!("\n[tool {}] ", call.name)
+        } else {
+            format!("\n[tool {} `{}`] ", call.name, summary_hint)
+        };
+        let first = result.lines().next().unwrap_or("").chars().take(160).collect::<String>();
+        if let Some(task) = app
+            .assistant
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == task_id)
+        {
+            task.summary.push_str(&line);
+            task.summary.push_str(&first);
+            task.summary.push('\n');
+        }
+        if call.name == "update_task_plan" {
+            if let Some(slot) = app
+                .assistant
+                .task_plans
+                .iter_mut()
+                .find(|(id, _)| id == task_id)
+            {
+                slot.1 = plan.to_vec();
+            } else {
+                app.assistant
+                    .task_plans
+                    .push((task_id.to_string(), plan.to_vec()));
+            }
+        }
+        let execution_tool = matches!(
+            call.name.as_str(),
+            "send_serial_input"
+                | "run_shell_command"
+                | "probe_tools"
+                | "probe_device_profile"
+                | "probe_download_tools"
+                | "download_to_target"
+                | "read_target_file"
+                | "verify_target_file"
+                | "verify_target_service"
+        );
+        if execution_tool {
+            let payload = args
+                .get("command")
+                .or_else(|| args.get("text"))
+                .or_else(|| args.get("path"))
+                .cloned()
+                .unwrap_or_default();
+            let first_line = result.lines().next().unwrap_or("").to_string();
+            let parsed = crate::agent::tools::parse_arguments(result).unwrap_or_default();
+            let field = |name: &str| parsed.get(name).map(String::as_str);
+            let exit_code = field("exitCode").and_then(|value| value.parse::<i64>().ok());
+            let sends_input = matches!(
+                call.name.as_str(),
+                "send_serial_input"
+                    | "run_shell_command"
+                    | "probe_tools"
+                    | "probe_device_profile"
+                    | "probe_download_tools"
+                    | "download_to_target"
+            );
+            let delivery = field("delivery")
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    if sends_input {
+                        "not-sent".to_string()
+                    } else {
+                        "not-applicable".to_string()
+                    }
+                });
+            let error_result = first_line.starts_with("{\"error\"")
+                || field("status") == Some("error")
+                || field("found") == Some("false");
+            let failed = error_result
+                || delivery == "not-sent"
+                || exit_code.is_some_and(|code| code != 0)
+                || field("executionStatus") == Some("failed");
+            let completed = field("executionStatus") == Some("completed")
+                || (!failed
+                    && field("executionStatus").is_none()
+                    && field("status").is_some_and(|status| status != "error"));
+            app.agent_trace_seq += 1;
+            let execution = crate::agent::report::ReportExecution {
+                id: field("id")
+                    .or_else(|| field("executionId"))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{task_id}-tool-{}", app.agent_trace_seq)),
+                payload,
+                delivery,
+                execution_status: if failed {
+                    "failed".to_string()
+                } else if completed {
+                    "completed".to_string()
+                } else {
+                    "unknown".to_string()
+                },
+                exit_code,
+                observation: first_line,
+                error: if failed {
+                    result.to_string()
+                } else {
+                    String::new()
+                },
+                download_path: field("path").unwrap_or("").to_string(),
+                download_bytes: field("bytes").and_then(|value| value.parse::<u64>().ok()),
+                download_sha256: field("sha256").unwrap_or("").to_string(),
+                evidence: result.chars().take(2000).collect(),
+            };
+            if let Some(slot) = app
+                .assistant
+                .task_executions
+                .iter_mut()
+                .find(|(id, _)| id == task_id)
+            {
+                slot.1.push(execution);
+            } else {
+                app.assistant
+                    .task_executions
+                    .push((task_id.to_string(), vec![execution]));
+            }
+        }
+        crate::views::assistant::persist_task_trace(app, task_id);
+    }
+
+    /// Ask the model for its next turn after tool results were filed.
+    fn submit_agent_turn(&mut self, mut run: crate::agent::tools::AgentRun) {
+        if run.generation != self.agent_generation {
+            return;
+        }
+        run.turns += 1;
+        if self.agent_client.is_none() {
+            self.agent_client = Some(crate::agent::runtime::AgentClient::default());
+        }
+        let task_id = run.task_id.clone();
+        let receiver = self.agent_client.as_ref().and_then(|client| {
+            client.submit_with_tools(
+                &task_id,
+                run.config.clone(),
+                run.messages.clone(),
+                crate::agent::tools::specs_for(&run),
+            )
+        });
+        match receiver {
+            Some(receiver) => {
+                self.agent_replies.push(crate::agent::runtime::PendingReply::new(
+                    &task_id, receiver,
+                ));
+                self.agent_runs.push(run);
+                if let Some(task) = self
+                    .assistant
+                    .tasks
+                    .iter_mut()
+                    .find(|t| t.id == task_id)
+                {
+                    if task.status == "awaiting" {
+                        task.status = "asking".to_string();
+                    }
+                }
+            }
+            None => {
+                if let Some(found) = self
+                    .assistant
+                    .tasks
+                    .iter()
+                    .find(|t| t.id == task_id)
+                    .cloned()
+                {
+                    Self::finish(
+                        self,
+                        &found,
+                        crate::agent::runtime::Progress::Failed(
+                            crate::agent::runtime::Failure::Malformed,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Answer the outstanding approval. With a tool run paused on it, the call
+    /// either executes or is filed as denied; otherwise this only clears the
+    /// old string approval bar.
+    pub fn resolve_agent_approval(&mut self, approved: bool) {
+        self.assistant.awaiting = None;
+        let target = self.assistant.awaiting_task.take();
+        // An approval is bound to the task whose bar was shown. Falling back
+        // to another task's pending call when that task is gone would answer
+        // a question the user never saw; only a legacy bar without a task
+        // identity may pick the first pending call.
+        let index = match target.as_deref() {
+            Some(task_id) => self
+                .agent_runs
+                .iter()
+                .position(|run| run.pending.as_ref().is_some_and(|p| p.task_id == task_id)),
+            None => self.agent_runs.iter().position(|run| run.pending.is_some()),
+        };
+        let Some(index) = index else {
+            self.expose_next_approval();
+            return;
+        };
+        let mut run = self.agent_runs.remove(index);
+        let Some(pending) = run.pending.take() else {
+            self.agent_runs.push(run);
+            self.expose_next_approval();
+            return;
+        };
+        if run.generation != self.agent_generation {
+            self.expose_next_approval();
+            return;
+        }
+        let call = pending.call.clone();
+        if run
+            .pending_calls
+            .first()
+            .is_some_and(|c| c.id == call.id && c.name == call.name)
+        {
+            run.pending_calls.remove(0);
+        }
+        if let Some(task) = self
+            .assistant
+            .tasks
+            .iter_mut()
+            .find(|t| t.id == pending.task_id)
+        {
+            task.status = "asking".to_string();
+        }
+        let result = if approved {
+            crate::agent::tools::execute(self, &mut run, &call)
+        } else {
+            format!(
+                "User denied {} ({}); nothing was sent. Do not retry a rejected command without new user instruction.",
+                call.name, pending.prompt
+            )
+        };
+        if run.generation != self.agent_generation {
+            // The device changed while the approved tool ran; the result
+            // belongs to the old board and must not be filed on the new one.
+            self.expose_next_approval();
+            return;
+        }
+        run.total_calls += 1;
+        crate::agent::tools::push_result(&mut run, &call, &result);
+        Self::append_tool_trace(self, &run.task_id, &run.plan, &call, &result);
+        self.drive_agent_run(run);
+        self.expose_next_approval();
+    }
+
+    /// Answer the outstanding `ask_user` question. `None` cancels it.
+    pub fn resolve_agent_question(&mut self, answer: Option<(Vec<usize>, String)>) {
+        let Some(index) = self
+            .agent_runs
+            .iter()
+            .position(|run| run.pending_question.is_some())
+        else {
+            return;
+        };
+        let mut run = self.agent_runs.remove(index);
+        let Some(question) = run.pending_question.take() else {
+            self.agent_runs.push(run);
+            return;
+        };
+        let (result, cancelled) = match answer {
+            None => (
+                "{\"status\":\"cancelled\",\"grantsPermission\":false}".to_string(),
+                true,
+            ),
+            Some((selected, text)) => {
+                let mut valid = selected.iter().all(|index| *index < question.options.len());
+                if !question.multiple && selected.len() > 1 {
+                    valid = false;
+                }
+                let text = text.trim().to_string();
+                if text.chars().count() > 1000 || (selected.is_empty() && text.is_empty()) {
+                    valid = false;
+                }
+                if !valid {
+                    // Invalid answers are not silently guessed: the question
+                    // goes back on screen rather than turning into a default.
+                    run.pending_question = Some(question);
+                    self.agent_runs.insert(index, run);
+                    self.push_notice(Notice {
+                        text: if self.lang == crate::i18n::Lang::Zh {
+                            "答案无效：请选择一个选项，或取消。".to_string()
+                        } else {
+                            "Invalid answer; choose an option or cancel.".to_string()
+                        },
+                        level: NoticeLevel::Warn,
+                    });
+                    return;
+                }
+                let labels = selected
+                    .iter()
+                    .filter_map(|index| {
+                        question.options.get(*index).map(|option| {
+                            format!(
+                                "{{\"index\":{},\"label\":{}}}",
+                                index,
+                                crate::agent::tasks::json_string(&option.label)
+                            )
+                        })
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                (
+                    format!(
+                        "{{\"status\":\"answered\",\"selected\":[{labels}],\"text\":{},\"grantsPermission\":false}}",
+                        crate::agent::tasks::json_string(&text)
+                    ),
+                    false,
+                )
+            }
+        };
+        // The tool call is consumed only once the answer is valid: an invalid
+        // submission puts the same question back on screen and must keep its
+        // pending call, or the eventual answer would never reach the model.
+        let call = run.pending_calls.first().cloned();
+        if call.as_ref().is_some_and(|call| call.name == "ask_user") {
+            run.pending_calls.remove(0);
+        }
+        if let Some(call) = call {
+            run.total_calls += 1;
+            crate::agent::tools::push_result(&mut run, &call, &result);
+            Self::append_tool_trace(self, &run.task_id, &run.plan, &call, &result);
+        }
+        if let Some(task) = self
+            .assistant
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == run.task_id)
+        {
+            let _ = cancelled;
+            task.status = "asking".to_string();
+        }
+        self.drive_agent_run(run);
+        self.expose_next_approval();
+    }
+
+    /// Surface the next paused task's approval bar when the previous one was
+    /// answered. Tasks pause in arrival order, so `agent_runs` already holds
+    /// the pending calls in the order the bar should present them.
+    fn expose_next_approval(&mut self) {
+        if self.assistant.awaiting.is_some() {
+            return;
+        }
+        let Some((prompt, task_id)) = self.agent_runs.iter().find_map(|run| {
+            run.pending
+                .as_ref()
+                .map(|pending| (pending.prompt.clone(), pending.task_id.clone()))
+        }) else {
+            return;
+        };
+        self.assistant.awaiting = Some(prompt);
+        self.assistant.awaiting_task = Some(task_id.clone());
+        if let Some(task) = self
+            .assistant
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == task_id)
+        {
+            task.status = "awaiting".to_string();
         }
     }
 
@@ -2929,6 +3549,7 @@ impl App {
         let saved = crate::agent::tasks::TaskRecord {
             summary,
             status: status.to_string(),
+            updated_at: app.environment_stamp(),
             ..found.clone()
         };
         if let Some(store) = app.agent_store.as_mut() {
@@ -2945,29 +3566,33 @@ impl App {
         }
     }
 
-    pub fn pump(&mut self) {
-        self.poll_ble_scan();
+    pub fn pump(&mut self) -> bool {
+        let mut changed = false;
+        changed |= self.poll_ble_scan();
         // Before the session is read, so a link that has just landed is
         // already in `was_live` — the tick that catches a dial is the tick the
         // link came up on, not one that finds it already there.
-        self.poll_dial();
+        changed |= self.poll_dial();
         // The automatic redial's own clock, on the same beat as the rest: a
         // wait that is over launches its attempt here, and a pump that only
         // painted would never bring the link back.
-        self.drive_reconnect(Instant::now());
+        changed |= self.drive_reconnect(Instant::now());
         // The toasts' own clock, on the same beat as everything else. The
         // log keeps every word; the corner empties.
-        self.expire_notices(Instant::now());
+        changed |= self.expire_notices(Instant::now());
         // The unattended window's clock, on that same beat: Full Auto is a
         // promise that expires on time, not on the next keypress.
-        self.expire_full_auto(Instant::now());
-
-        self.drain_agent_replies();
+        changed |= self.expire_full_auto(Instant::now());
+        let notice_revision = self.notice_revision;
+        changed |= self.drain_agent_replies();
+        let old_rx = self.rx;
+        let old_tx = self.tx;
         let was_live = self.session.is_live();
         let was_connected = self.state == ConnectionState::Connected;
         let describe = self.session.describe().to_string();
         let now = Instant::now();
         for event in self.session.pump() {
+            changed = true;
             match event {
                 LinkEvent::Data(bytes) => {
                     self.agent_serial.append(&self.agent_decoder.push(&bytes));
@@ -3104,23 +3729,25 @@ impl App {
         if let Some(reply) = self.talk.take_reply() {
             let stamp = App::clock_now();
             self.apply_reply(reply, &stamp);
+            changed = true;
         }
         if let Some(query) = self.talk.abandon(now) {
             self.report_unanswered(query, now);
+            changed = true;
         }
         // An `@event wifi` ending that never came is given up on the same
         // beat as an answer's own timeout, and the status is read back
         // instead.
-        self.expire_wifi_operation(now);
+        changed |= self.expire_wifi_operation(now);
         // A `@w=` write the board refused for busy is asked again on the beat
         // its pause is over.
-        self.send_due_wifi_write(now);
+        changed |= self.send_due_wifi_write(now);
         // And so is a scan nobody answered, for the same reason: the gate it
         // was refused by clears on its own.
-        self.send_due_scan_retry(now);
+        changed |= self.send_due_scan_retry(now);
         // A delayed removal answers `OK bonds queued`; the list is read back
         // after the firmware's own 500 ms window, not before it.
-        self.send_due_bond_refresh(now);
+        changed |= self.send_due_bond_refresh(now);
         // A program that asks a question — where is the cursor, how wide is the
         // screen — blocks until it hears back, so the emulator's answers go out
         // on the tick that produced them. Always *after* the feed: an answer is
@@ -3139,7 +3766,7 @@ impl App {
         // prompt is idle — never while a command owns the line, or the line
         // would be typed into that command. After the replies, because those
         // are answers a program is blocked on and this is housekeeping.
-        self.sync_terminal_geometry();
+        changed |= self.sync_terminal_geometry();
         let now_live = self.session.is_live();
         if self.dialing.as_ref().is_some_and(|job| job.cancelled) {
             self.state = ConnectionState::Disconnected;
@@ -3254,18 +3881,23 @@ impl App {
         // A keystroke that waited for a question to finish asks now, on this
         // pump, rather than behind the background reads — whether the console
         // may be typed into is the more urgent question.
-        self.claim_idle_if_held();
+        changed |= self.claim_idle_if_held();
         // Optional reads resume whenever the request slot becomes free,
         // including after a refusal, timeout, or intervening user request.
-        self.ask_pending_reads();
+        changed |= self.ask_pending_reads();
         // Ownership is not pushed by the firmware, so a quiet poll is how this
         // session learns that another client took (or released) the console.
-        self.poll_control(now);
+        changed |= self.poll_control(now);
         self.rx = self.session.rx();
         self.tx = self.session.tx();
+        changed |= self.rx != old_rx
+            || self.tx != old_tx
+            || was_live != now_live
+            || self.notice_revision != notice_revision;
         // The same beat the counters moved on: the graph is a clock, and this
         // is the clock.
         self.traffic.sample(self.rx, self.tx, now);
+        changed
     }
 
     /// What the target has printed since the last call, for a caller with no
@@ -3470,31 +4102,42 @@ impl App {
     /// Called from `pump`, so the dialog fills on the same beat as the console:
     /// a scan whose results appeared only after the pump would look like a scan
     /// that had finished and then thought of something.
-    fn poll_ble_scan(&mut self) {
+    fn poll_ble_scan(&mut self) -> bool {
+        let mut changed = false;
         match self.ble_scan.poll() {
             // Devices while the scan is still listening: the list on screen is
             // refilled where the user is already looking, so a scan that takes
             // its time is a scan the user can watch working — the same way the
             // web's own chooser fills as devices answer.
-            Ok(true) if self.ble_scan.is_running() => self.refresh_scan_list(),
+            Ok(true) if self.ble_scan.is_running() => {
+                self.refresh_scan_list();
+                changed = true;
+            }
             Ok(true) => {
                 let devices = std::mem::take(&mut self.ble_scan.devices);
                 self.settle_scan(devices);
+                changed = true;
             }
             Ok(false) => {}
             // A failure has a sentence, and a sentence is what the user is
             // owed: "no adapter" is not the same news as "no boards".
-            Err(why) => self.report_scan_failure(why),
+            Err(why) => {
+                self.report_scan_failure(why);
+                changed = true;
+            }
         }
         if !self.ble_scan.is_running() {
             // Finished, failed or never started: the one-shot intent goes with
             // it, and the dialog's "listening" flag clears so the legend stops
             // offering a cancel that would do nothing.
+            changed |= self.scan_connects_one;
             self.scan_connects_one = false;
             if let Some(crate::dialogs::Dialog::DevicePick(pick)) = &mut self.dialog {
+                changed |= pick.scanning;
                 pick.scanning = false;
             }
         }
+        changed
     }
 
     /// Refill an open picker from the scan's live list.
@@ -3888,22 +4531,29 @@ impl App {
     /// The first query after a link comes up is the important one; the poll is
     /// what keeps the badge honest afterwards. It never displaces a question
     /// already in flight — the next tick tries again.
-    fn poll_control(&mut self, now: Instant) {
+    fn poll_control(&mut self, now: Instant) -> bool {
         if !self.supports_control() || !self.connected() {
+            let changed = self.control_poll_due.is_some();
             self.control_poll_due = None;
-            return;
+            return changed;
         }
         if self.talk.waiting().is_some() {
-            return;
+            return false;
         }
         match self.control_poll_due {
-            None => self.control_poll_due = Some(now + CONTROL_POLL),
+            None => {
+                self.control_poll_due = Some(now + CONTROL_POLL);
+                false
+            }
             Some(due) if now >= due => {
                 if self.send_control("?").is_ok() {
                     self.control_poll_due = Some(now + CONTROL_POLL);
+                    true
+                } else {
+                    false
                 }
             }
-            Some(_) => {}
+            Some(_) => false,
         }
     }
 
@@ -4055,7 +4705,7 @@ impl App {
     /// answer slot, and taking it from a bond write or a diagnostics read
     /// would lose that answer. The bytes stay held and the next pump tries
     /// again once the bridge has replied.
-    fn claim_idle_if_held(&mut self) {
+    fn claim_idle_if_held(&mut self) -> bool {
         if !self.control_readonly()
             || self.control.is_none()
             || self.control_yield
@@ -4063,13 +4713,14 @@ impl App {
             || self.control_claim_in_flight
             || self.talk.waiting().is_some()
         {
-            return;
+            return false;
         }
         self.control_claim_in_flight = true;
         if self.request_control("claim idle").is_err() {
             self.control_claim_in_flight = false;
             self.held_input.clear();
         }
+        true
     }
 
     /// Send the keystrokes that waited for the console.
@@ -4820,10 +5471,11 @@ impl App {
     /// Nothing here displaces a question the user asked: the automatic reads
     /// wait for a free slot, and a link that never has one simply does not
     /// read the name until the next link.
-    fn ask_pending_reads(&mut self) {
+    fn ask_pending_reads(&mut self) -> bool {
         if !self.ble_connected() || self.waiting_on_device() {
-            return;
+            return false;
         }
+        let mut changed = false;
         if self.control_read_pending {
             self.control_read_pending = false;
             // Taking a free console on arrival is what the web client does;
@@ -4833,24 +5485,26 @@ impl App {
             if self.send_control("?").is_err() {
                 self.control_auto_claim = false;
             }
-            return;
+            return true;
         }
         if self.ble_name_read_pending {
             self.ble_name_read_pending = false;
             let _ = self.ask_device(Query::BleName);
-            return;
+            return true;
         }
         if self.lan_token_read_pending {
             self.lan_token_read_pending = false;
+            changed = true;
             let _ = self.ensure_lan_token();
             // The token read owns the slot now; the bond read waits for the
             // next free one rather than being dropped.
             if self.waiting_on_device() {
-                return;
+                return true;
             }
         }
         if self.bonds_read_pending {
             self.bonds_read_pending = false;
+            changed = true;
             if self.view == View::Network
                 && self.network.paired_supported
                 && self.bond_refresh_due.is_none()
@@ -4859,6 +5513,7 @@ impl App {
                 let _ = self.refresh_bonds();
             }
         }
+        changed
     }
 
     /// A network just came up: the LAN door is open.
@@ -5068,12 +5723,12 @@ impl App {
     /// already spent are carried back onto it by hand — the alternative is a
     /// second sending path whose command never passed through the first one's
     /// checks.
-    fn send_due_wifi_write(&mut self, now: Instant) {
+    fn send_due_wifi_write(&mut self, now: Instant) -> bool {
         let Some(write) = &self.wifi_write else {
-            return;
+            return false;
         };
         if !matches!(write.next, Some(at) if now >= at) {
-            return;
+            return false;
         }
         let mut write = self.wifi_write.take().expect("just looked");
         let left = write.left;
@@ -5091,6 +5746,7 @@ impl App {
                 level: NoticeLevel::Error,
             }),
         }
+        true
     }
 
     /// Send the scan that is owed another attempt, when `now` is the moment
@@ -5099,12 +5755,12 @@ impl App {
     /// `ask_device` is what clears `due` — one attempt is on the wire again —
     /// and what keeps the attempts that are left: it is the same record,
     /// because the count is what bounds the waiting. See [`App::ask_device`].
-    fn send_due_scan_retry(&mut self, now: Instant) {
+    fn send_due_scan_retry(&mut self, now: Instant) -> bool {
         let Some(retry) = &self.scan_retry else {
-            return;
+            return false;
         };
         if !matches!(retry.due, Some(at) if now >= at) {
-            return;
+            return false;
         }
         if let Err(why) = self.ask_device(Query::WifiScan) {
             // The link went away under the retry. The record goes with it
@@ -5118,6 +5774,7 @@ impl App {
                 level: NoticeLevel::Error,
             });
         }
+        true
     }
 
     /// Read the paired-device list again after the firmware's delayed removal
@@ -5125,21 +5782,22 @@ impl App {
     ///
     /// A removal answers `OK bonds queued` before it runs; reading immediately
     /// would show the row that is about to disappear and read its label again.
-    fn send_due_bond_refresh(&mut self, now: Instant) {
+    fn send_due_bond_refresh(&mut self, now: Instant) -> bool {
         let Some(at) = self.bond_refresh_due else {
-            return;
+            return false;
         };
         if !self.ble_connected() {
             self.bond_refresh_due = None;
-            return;
+            return true;
         }
         if now < at || self.waiting_on_device() {
-            return;
+            return false;
         }
         self.bond_refresh_due = None;
         if self.network.paired_supported {
             let _ = self.refresh_bonds();
         }
+        true
     }
 
     /// Give up on an `@event wifi` ending that never came, at `now`.
@@ -5149,18 +5807,19 @@ impl App {
     /// firmware that sends no phases still fills the row. The read is a
     /// question like any other, so it waits for the channel rather than
     /// replacing whatever is outstanding.
-    fn expire_wifi_operation(&mut self, now: Instant) {
+    fn expire_wifi_operation(&mut self, now: Instant) -> bool {
         let Some(operation) = &self.wifi_operation else {
-            return;
+            return false;
         };
         if now < operation.until || self.talk.waiting().is_some() {
-            return;
+            return false;
         }
         self.finish_wifi_operation();
         if self.ask_device(Query::Wifi).is_err() {
             // Nothing went out to clear the spinner against; stop it here.
             self.network.loading = false;
         }
+        true
     }
 
     /// Say that a question went unanswered, and stop the view waiting on it.
@@ -5313,7 +5972,7 @@ impl App {
     /// Sent straight down the session rather than through [`Self::send_bytes`]:
     /// this is housekeeping, not user input. A send that fails leaves the
     /// size owed, so the next parsed idle prompt offers another chance.
-    pub(crate) fn sync_terminal_geometry(&mut self) {
+    pub(crate) fn sync_terminal_geometry(&mut self) -> bool {
         // A script run owns the line from its first byte to its last answer.
         // A prompt-looking tail in its output — a banner, an echo, the shell
         // waiting for a password — is not an idle pane, and an `stty` typed
@@ -5323,18 +5982,20 @@ impl App {
             || !self.pending_line.is_empty()
             || self.control_readonly()
         {
-            return;
+            return false;
         }
         let Some(command) = self.geometry.take_pending_command() else {
-            return;
+            return false;
         };
         let bytes = command.as_bytes();
         if self.session.send(bytes) {
             self.geometry.confirm_sent();
             self.trace.tx(bytes);
             self.tx = self.session.tx();
+            true
         } else {
             self.geometry.abort_sent();
+            false
         }
     }
 
@@ -10339,5 +11000,385 @@ mod tests {
                 )
             });
         u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]])
+    }
+}
+
+#[cfg(test)]
+mod agent_state_tests {
+    use super::*;
+    use crate::agent::config::AgentConfig;
+    use crate::agent::runtime::ToolCall;
+    use crate::agent::tasks::{TaskRecord, TaskStore};
+    use crate::agent::tools::{AgentRun, PendingQuestion, PendingTool, QuestionOption};
+    use crate::app::App;
+    use crate::views::assistant::switch_device;
+
+    fn config() -> AgentConfig {
+        AgentConfig {
+            endpoint: "http://127.0.0.1:1/v1".into(),
+            model: "test".into(),
+            api_key: String::new(),
+            headers: Vec::new(),
+            provider: "openai-completions",
+            reasoning: "none",
+            context_window: 8192,
+            max_tokens: 512,
+        }
+    }
+
+    fn task(id: &str, status: &str) -> TaskRecord {
+        TaskRecord {
+            id: id.into(),
+            device_key: "board".into(),
+            updated_at: 1,
+            goal: format!("goal {id}"),
+            summary: String::new(),
+            status: status.into(),
+        }
+    }
+
+    fn run(id: &str) -> AgentRun {
+        AgentRun::new(id.into(), 0, config(), Vec::new())
+    }
+
+    fn question(id: &str) -> PendingQuestion {
+        PendingQuestion {
+            task_id: id.into(),
+            question: "Choose".into(),
+            options: vec![
+                QuestionOption {
+                    label: "one".into(),
+                    description: String::new(),
+                },
+                QuestionOption {
+                    label: "two".into(),
+                    description: String::new(),
+                },
+            ],
+            multiple: false,
+            selected: Vec::new(),
+            cursor: 0,
+            text: String::new(),
+        }
+    }
+
+    #[test]
+    fn approvals_are_bound_to_their_task_and_surface_the_next_one() {
+        let mut app = App::default();
+        app.assistant.tasks = vec![task("t1", "awaiting"), task("t2", "awaiting")];
+        let mut first = run("t1");
+        let call1 = ToolCall {
+            id: "c1".into(),
+            name: "run_shell_command".into(),
+            arguments: r#"{"command":"id"}"#.into(),
+        };
+        first.pending_calls = vec![call1.clone()];
+        first.pending = Some(PendingTool {
+            task_id: "t1".into(),
+            call: call1,
+            prompt: "run: id".into(),
+        });
+        let mut second = run("t2");
+        let call2 = ToolCall {
+            id: "c2".into(),
+            name: "run_shell_command".into(),
+            arguments: r#"{"command":"uptime"}"#.into(),
+        };
+        second.pending_calls = vec![call2.clone()];
+        second.pending = Some(PendingTool {
+            task_id: "t2".into(),
+            call: call2,
+            prompt: "run: uptime".into(),
+        });
+        app.agent_runs = vec![first, second];
+        app.assistant.awaiting = Some("run: id".into());
+        app.assistant.awaiting_task = Some("t1".into());
+
+        app.resolve_agent_approval(false);
+
+        assert_eq!(app.assistant.awaiting.as_deref(), Some("run: uptime"));
+        assert_eq!(app.assistant.awaiting_task.as_deref(), Some("t2"));
+        let t1 = app
+            .agent_runs
+            .iter()
+            .find(|run| run.task_id == "t1")
+            .expect("the first task continues to the model");
+        assert!(t1.pending.is_none());
+        assert!(
+            t1.messages
+                .iter()
+                .any(|message| message.content.contains("User denied run_shell_command")),
+            "the denial was not recorded for the model"
+        );
+        let t2 = app
+            .agent_runs
+            .iter()
+            .find(|run| run.task_id == "t2")
+            .expect("the second task waits for its own answer");
+        assert!(t2.pending.is_some(), "the second approval was lost");
+        assert_eq!(
+            app.assistant
+                .tasks
+                .iter()
+                .find(|task| task.id == "t1")
+                .unwrap()
+                .status,
+            "asking"
+        );
+        assert_eq!(
+            app.assistant
+                .tasks
+                .iter()
+                .find(|task| task.id == "t2")
+                .unwrap()
+                .status,
+            "awaiting"
+        );
+    }
+
+    #[test]
+    fn an_invalid_question_answer_keeps_the_run_and_the_queue_in_place() {
+        let mut app = App::default();
+        app.assistant.tasks = vec![task("t1", "awaiting"), task("t2", "awaiting")];
+        let mut first = run("t1");
+        first.pending_question = Some(question("t1"));
+        first.pending_calls = vec![ToolCall {
+            id: "q1".into(),
+            name: "ask_user".into(),
+            arguments: "{}".into(),
+        }];
+        let mut second = run("t2");
+        second.pending_question = Some(question("t2"));
+        second.pending_calls = vec![ToolCall {
+            id: "q2".into(),
+            name: "ask_user".into(),
+            arguments: "{}".into(),
+        }];
+        app.agent_runs = vec![first, second];
+
+        app.resolve_agent_question(Some((vec![99], String::new())));
+        assert_eq!(app.agent_runs.len(), 2);
+        assert_eq!(app.agent_runs[0].task_id, "t1");
+        assert!(app.agent_runs[0].pending_question.is_some());
+        assert_eq!(app.agent_runs[1].task_id, "t2");
+        assert!(app.agent_runs[1].pending_question.is_some());
+        assert!(!app.notices.is_empty(), "the invalid answer was silent");
+
+        app.resolve_agent_question(Some((Vec::new(), String::new())));
+        assert!(app.agent_runs[0].pending_question.is_some());
+
+        app.resolve_agent_question(Some((vec![1], "more context".into())));
+        let t1 = app
+            .agent_runs
+            .iter()
+            .find(|run| run.task_id == "t1")
+            .expect("the answered run continues");
+        assert!(t1.pending_question.is_none());
+        assert!(
+            t1.messages.iter().any(|message| {
+                message.content.contains(r#""selected":[{"index":1,"label":"two"}]"#)
+                    && message.content.contains(r#""text":"more context""#)
+                    && message.content.contains(r#""grantsPermission":false"#)
+            }),
+            "the answer was not sent back as a non-permission result: {:?}",
+            t1.messages
+        );
+        assert_eq!(t1.total_calls, 1, "the answered ask_user was not counted");
+        let t2 = app
+            .agent_runs
+            .iter()
+            .find(|run| run.task_id == "t2")
+            .expect("the second question stays queued");
+        assert!(t2.pending_question.is_some());
+        assert_eq!(app.agent_runs.last().unwrap().task_id, "t1");
+    }
+
+    #[test]
+    fn an_approval_bound_to_a_missing_task_never_answers_another_task() {
+        let mut app = App::default();
+        app.assistant.tasks = vec![task("t2", "awaiting")];
+        let mut other = run("t2");
+        let call = ToolCall {
+            id: "c2".into(),
+            name: "run_shell_command".into(),
+            arguments: r#"{"command":"id"}"#.into(),
+        };
+        other.pending_calls = vec![call.clone()];
+        other.pending = Some(PendingTool {
+            task_id: "t2".into(),
+            call,
+            prompt: "run: id".into(),
+        });
+        app.agent_runs = vec![other];
+        app.assistant.awaiting = Some("run: id".into());
+        app.assistant.awaiting_task = Some("t1".into());
+
+        app.resolve_agent_approval(false);
+
+        let t2 = &app.agent_runs[0];
+        assert!(t2.pending.is_some(), "another task's pending call was answered");
+        assert!(t2.messages.is_empty(), "a denial was filed on the wrong task");
+        assert_eq!(app.assistant.awaiting_task.as_deref(), Some("t2"));
+        assert_eq!(app.assistant.tasks[0].status, "awaiting");
+    }
+
+    #[test]
+    fn an_approval_from_an_old_device_generation_is_dropped() {
+        let mut app = App::default();
+        app.agent_generation = 2;
+        app.assistant.tasks = vec![task("t1", "awaiting")];
+        let mut stale = run("t1");
+        stale.generation = 1;
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "run_shell_command".into(),
+            arguments: r#"{"command":"id"}"#.into(),
+        };
+        stale.pending_calls = vec![call.clone()];
+        stale.pending = Some(PendingTool {
+            task_id: "t1".into(),
+            call,
+            prompt: "run: id".into(),
+        });
+        app.agent_runs = vec![stale];
+        app.assistant.awaiting = Some("run: id".into());
+        app.assistant.awaiting_task = Some("t1".into());
+
+        app.resolve_agent_approval(true);
+
+        assert!(app.agent_runs.is_empty(), "the stale run survived");
+        assert!(app.assistant.awaiting.is_none());
+        assert!(app.assistant.tasks[0].summary.is_empty(), "the stale tool ran");
+    }
+
+    #[test]
+    fn an_orphan_reply_clears_its_trace_and_surfaces_the_next_approval() {
+        let path = std::env::temp_dir().join(format!(
+            "linkr-orphan-reply-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut app = App::default();
+        app.agent_device = "board".into();
+        app.agent_store = Some(crate::agent::store::JsonFile::at(&path));
+        if let Some(store) = app.agent_store.as_mut() {
+            TaskStore::new(store).save_trace("board", "t1", &[], &[]);
+        }
+        app.assistant.tasks = vec![task("t2", "awaiting")];
+        let mut first = run("t1");
+        let call1 = ToolCall {
+            id: "c1".into(),
+            name: "run_shell_command".into(),
+            arguments: r#"{"command":"id"}"#.into(),
+        };
+        first.pending = Some(PendingTool {
+            task_id: "t1".into(),
+            call: call1.clone(),
+            prompt: "run: id".into(),
+        });
+        first.pending_calls = vec![call1];
+        let mut second = run("t2");
+        let call2 = ToolCall {
+            id: "c2".into(),
+            name: "run_shell_command".into(),
+            arguments: r#"{"command":"uptime"}"#.into(),
+        };
+        second.pending = Some(PendingTool {
+            task_id: "t2".into(),
+            call: call2.clone(),
+            prompt: "run: uptime".into(),
+        });
+        second.pending_calls = vec![call2];
+        app.agent_runs = vec![first, second];
+        app.assistant.awaiting = Some("run: id".into());
+        app.assistant.awaiting_task = Some("t1".into());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.agent_replies.push(crate::agent::runtime::PendingReply::new("t1", rx));
+        tx.send((
+            "t1".into(),
+            crate::agent::runtime::Progress::Failed(
+                crate::agent::runtime::Failure::Malformed,
+            ),
+        ))
+        .unwrap();
+        drop(tx);
+
+        assert!(app.drain_agent_replies());
+
+        assert!(app.agent_runs.iter().all(|run| run.task_id != "t1"));
+        assert_eq!(app.assistant.awaiting.as_deref(), Some("run: uptime"));
+        assert_eq!(app.assistant.awaiting_task.as_deref(), Some("t2"));
+        assert_eq!(app.assistant.tasks[0].status, "awaiting");
+        let traces = app
+            .agent_store
+            .as_mut()
+            .map(|store| TaskStore::new(store).load_traces("board"))
+            .unwrap_or_default();
+        assert!(traces.is_empty(), "the orphan trace stayed on disk");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn switching_devices_cancels_old_work_and_persists_the_failed_old_task() {
+        let path = std::env::temp_dir().join(format!(
+            "linkr-agent-switch-{}-{}.json",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut app = App::default();
+        app.agent_device = "old".into();
+        app.agent_store = Some(crate::agent::store::JsonFile::at(&path));
+        let mut old = task("t1", "awaiting");
+        old.device_key = "old".into();
+        if let Some(store) = app.agent_store.as_mut() {
+            let mut store = TaskStore::new(store);
+            store.save(&old);
+            store.save_trace("old", "t1", &[], &[]);
+        }
+        app.assistant.tasks = vec![old];
+        app.assistant.awaiting = Some("run: id".into());
+        app.assistant.awaiting_task = Some("t1".into());
+        app.assistant.mode = Some(crate::exec::executor::Mode::FullAuto);
+        app.assistant.full_auto_until = Some(Instant::now() + Duration::from_secs(60));
+        app.assistant.task_chat = vec![("t1".into(), 0)];
+        app.assistant.inbox = vec!["goal t1".into()];
+        app.assistant.task_plans = vec![("t1".into(), Vec::new())];
+        app.assistant.task_executions = vec![("t1".into(), Vec::new())];
+        app.agent_runs = vec![run("t1")];
+        let (_tx, rx) = std::sync::mpsc::channel();
+        app.agent_replies
+            .push(crate::agent::runtime::PendingReply::new("t1", rx));
+
+        switch_device(&mut app, "new");
+
+        assert_eq!(app.agent_device, "new");
+        assert_eq!(app.agent_generation, 1);
+        assert!(app.agent_runs.is_empty());
+        assert!(app.agent_replies.is_empty());
+        assert!(app.assistant.awaiting.is_none());
+        assert!(app.assistant.awaiting_task.is_none());
+        assert!(app.assistant.full_auto_until.is_none());
+        assert_eq!(app.assistant.mode, Some(crate::exec::executor::Mode::Auto));
+        assert!(app.assistant.task_chat.is_empty());
+        assert!(app.assistant.inbox.is_empty());
+        assert!(app.assistant.task_plans.is_empty());
+        assert!(app.assistant.task_executions.is_empty());
+        assert!(app.assistant.tasks.is_empty(), "the new device inherited history");
+
+        let stored = app
+            .agent_store
+            .as_mut()
+            .map(|store| TaskStore::new(store).list("old"))
+            .unwrap_or_default();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].status, "failed");
+        assert!(!stored[0].summary.is_empty());
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -859,6 +859,11 @@ pub fn rows_in(level: Level, query: &str) -> Vec<Row> {
 /// How many rows the overlay paints at once.
 pub const MAX_VISIBLE: usize = 14;
 
+/// The longest search query the palette accepts. Queries are short action
+/// names; without a ceiling a paste could put megabytes into the box and make
+/// every keystroke re-search a string nobody can read on the overlay.
+pub const MAX_QUERY_CHARS: usize = 128;
+
 /// First visible row: the window the state holds, pulled back so the selection
 /// is inside it and the window stays full.
 ///
@@ -1077,7 +1082,9 @@ pub fn handle_key(app: &mut App, key: KeyEvent) -> bool {
         KeyCode::F(_) => return false,
         // Anything else printable is a query character.
         KeyCode::Char(c) => {
-            state.query.push(c);
+            if state.query.chars().count() < MAX_QUERY_CHARS {
+                state.query.push(c);
+            }
             state.selected = 0;
         }
         _ => {}
@@ -1110,9 +1117,11 @@ pub fn paste(app: &mut App, text: &str) {
     let Some(state) = app.palette.as_mut() else {
         return;
     };
+    let cleaned = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    let room = MAX_QUERY_CHARS.saturating_sub(state.query.chars().count());
     state
         .query
-        .push_str(&text.replace("\r\n", " ").replace(['\r', '\n'], " "));
+        .extend(cleaned.chars().take(room));
     state.selected = 0;
     let total = rows_in(state.level, &state.query).len();
     state.clamp_to(total);
@@ -1949,5 +1958,20 @@ mod tests {
             fill("已保存 {} 字节到 {}", &["41".into(), "x.log".into()]),
             "已保存 41 字节到 x.log"
         );
+    }
+
+    #[test]
+    fn a_huge_paste_cannot_fill_the_query_box() {
+        let mut app = App::default();
+        open(&mut app);
+        paste(&mut app, &"x".repeat(MAX_QUERY_CHARS * 4));
+        let state = app.palette.as_ref().expect("the palette is up");
+        assert_eq!(state.query.chars().count(), MAX_QUERY_CHARS);
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+        );
+        let state = app.palette.as_ref().expect("the palette is up");
+        assert_eq!(state.query.chars().count(), MAX_QUERY_CHARS);
     }
 }

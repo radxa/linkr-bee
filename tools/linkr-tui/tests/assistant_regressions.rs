@@ -228,10 +228,10 @@ fn done_marker_finishes_without_socket_eof() {
     let result = client.chat(
         "t1",
         app.assistant.config.unwrap(),
-        vec![linkr_tui::agent::runtime::ChatMessage {
-            role: linkr_tui::agent::runtime::ChatRole::User,
-            content: "reply".into(),
-        }],
+        vec![linkr_tui::agent::runtime::ChatMessage::new(
+            linkr_tui::agent::runtime::ChatRole::User,
+            "reply",
+        )],
         Duration::from_secs(2),
     );
     let _ = release.send(());

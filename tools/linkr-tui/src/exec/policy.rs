@@ -79,6 +79,92 @@ pub fn format_policy_list(entries: &[String]) -> String {
     entries.join("\n")
 }
 
+/// Read this device's stored policy. A missing, corrupt or unreadable entry
+/// is the same as no extra lists: policy can only add guards, so a broken
+/// store must never make a command *more* permissive than the mode default.
+pub fn load_policy<S: super::super::agent::config::Storage>(storage: &S, device_key: &str) -> Policy {
+    let raw = storage.get(POLICY_KEY).unwrap_or_default();
+    let Some(devices) = crate::agent::tasks::parse_json_object(&raw) else {
+        return Policy::default();
+    };
+    let Some(entry) = devices.get(device_key) else {
+        return Policy::default();
+    };
+    let Some(fields) = crate::agent::tasks::parse_json_object(entry) else {
+        return Policy::default();
+    };
+    let read_list = |name: &str| -> Vec<String> {
+        let Some(raw) = fields.get(name) else {
+            return Vec::new();
+        };
+        let trimmed = raw.trim();
+        let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+            return Vec::new();
+        };
+        if inner.trim().is_empty() {
+            return Vec::new();
+        }
+        crate::agent::tasks::split_top_level(inner, ',')
+            .into_iter()
+            .filter_map(|part| crate::agent::tasks::parse_json_string_literal(part.trim()))
+            .collect()
+    };
+    let policy = Policy {
+        always_ask: read_list("alwaysAsk"),
+        allow: read_list("allow"),
+    };
+    normalize_policy(&policy).unwrap_or_default()
+}
+
+/// Persist this device's policy in the same `{deviceKey: {alwaysAsk, allow}}`
+/// shape the web build uses. An empty policy removes the device's entry.
+pub fn save_policy<S: super::super::agent::config::Storage>(
+    storage: &mut S,
+    device_key: &str,
+    policy: &Policy,
+) -> Result<Policy, String> {
+    if device_key.is_empty() {
+        return Err("This target has no identity yet, so a command policy cannot be stored.".to_string());
+    }
+    let normalized = normalize_policy(policy)?;
+    let raw = storage.get(POLICY_KEY).unwrap_or_default();
+    let mut devices = crate::agent::tasks::parse_json_object(&raw).unwrap_or_default();
+    let entry = format!(
+        "{{\"alwaysAsk\":{},\"allow\":{}}}",
+        string_array(&normalized.always_ask),
+        string_array(&normalized.allow)
+    );
+    if normalized.always_ask.is_empty() && normalized.allow.is_empty() {
+        devices.remove(device_key);
+    } else {
+        devices.insert(device_key.to_string(), entry);
+    }
+    if devices.is_empty() {
+        storage.remove(POLICY_KEY);
+    } else {
+        let mut out = String::from("{");
+        for (index, (key, value)) in devices.iter().enumerate() {
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&crate::agent::tasks::json_string(key));
+            out.push(':');
+            out.push_str(value);
+        }
+        out.push('}');
+        storage.set(POLICY_KEY, &out);
+    }
+    Ok(normalized)
+}
+
+fn string_array(entries: &[String]) -> String {
+    let items: Vec<String> = entries
+        .iter()
+        .map(|entry| crate::agent::tasks::json_string(entry))
+        .collect();
+    format!("[{}]", items.join(","))
+}
+
 /// Whether any entry is a (case-insensitive) substring of `text`.
 pub fn policy_matches(entries: &[String], text: &str) -> bool {
     let value = text.to_lowercase();

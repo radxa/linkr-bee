@@ -86,18 +86,106 @@ pub fn requires_input_approval(
     append_enter: bool,
     policy: Option<&Policy>,
 ) -> bool {
+    let review = serial_input_review(text, append_enter, payload, "", input_pending);
+    requires_input_approval_with_review(
+        mode,
+        text,
+        payload,
+        input_pending,
+        append_enter,
+        policy,
+        &review,
+    )
+}
+
+/// Classification of one serial write against the line already pending on the
+/// console. Matches the web's `serialInputReview`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputReview {
+    pub joined: String,
+    pub destructive: bool,
+    pub opaque: bool,
+    pub unfinished: bool,
+    pub untracked_line: bool,
+    pub continues_pending_line: bool,
+    pub unverifiable: bool,
+    pub needs_review: bool,
+}
+
+const INPUT_LINE_LIMIT: usize = 4096;
+
+/// Text up to the last line terminator (or Ctrl-C) is what the shell parses;
+/// the rest is still pending input.
+pub fn pending_input_line(line: &str, payload: &str) -> String {
+    let combined = format!("{line}{payload}");
+    let cut = combined
+        .rfind(['\n', '\r', '\x03'])
+        .map(|at| at + 1)
+        .unwrap_or(0);
+    let rest: String = combined[cut..].chars().collect();
+    let chars: Vec<char> = rest.chars().collect();
+    if chars.len() > INPUT_LINE_LIMIT {
+        chars[chars.len() - INPUT_LINE_LIMIT..].iter().collect()
+    } else {
+        rest
+    }
+}
+
+fn ends_input_line(payload: &str) -> bool {
+    payload
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '\n' | '\r' | '\x03'))
+}
+
+/// Classify one serial write together with the text it completes.
+pub fn serial_input_review(
+    text: &str,
+    _append_enter: bool,
+    payload: &str,
+    pending_line: &str,
+    input_pending: bool,
+) -> InputReview {
+    let joined = format!("{pending_line}{text}");
+    let destructive = is_guarded_command(&joined);
+    let opaque = joined.chars().any(|c| matches!(c, '"' | '\'' | '`' | '\\' | '$' | ';'));
+    let unfinished = !ends_input_line(payload);
+    let untracked_line = pending_line.is_empty() && input_pending;
+    let continues_pending_line = !pending_line.is_empty() || untracked_line;
+    InputReview {
+        joined,
+        destructive,
+        opaque,
+        unfinished,
+        untracked_line,
+        continues_pending_line,
+        unverifiable: opaque || unfinished || untracked_line,
+        needs_review: destructive || opaque || unfinished || untracked_line,
+    }
+}
+
+/// The review-aware decision used by the TUI's tool approval path.
+pub fn requires_input_approval_with_review(
+    mode: ExecutionMode,
+    text: &str,
+    payload: &str,
+    input_pending: bool,
+    append_enter: bool,
+    policy: Option<&Policy>,
+    review: &InputReview,
+) -> bool {
     // Destructive operations outrank the mode.
-    if is_guarded_command(text) {
+    if is_guarded_command(text) || review.destructive {
         return true;
     }
     // The user's "always ask" list outranks Full Auto too.
     if let Some(policy) = policy {
-        if super::policy::is_always_ask(&policy.always_ask, &[text, payload]) {
+        if super::policy::is_always_ask(&policy.always_ask, &[text, payload, &review.joined]) {
             return true;
         }
     }
     if mode == ExecutionMode::FullAuto {
-        return false;
+        return review.needs_review;
     }
     if mode != ExecutionMode::Auto || input_pending || !append_enter {
         return true;
@@ -119,18 +207,91 @@ pub fn requires_input_approval(
 /// Whether the wire text contains a guarded command at a command position, or a
 /// guarded pipeline.
 pub fn is_guarded_command(text: &str) -> bool {
-    // Pipelines are position-independent.
-    if guarded_pipeline_matches(text) {
-        return true;
+    let erased = normalize_for_guard_command(text);
+    let unquoted = strip_shell_quoting(&erased);
+    let mut variants = vec![erased];
+    if variants[0] != unquoted {
+        variants.push(unquoted);
     }
-    // Guarded commands must start a command position.
-    for position in command_positions(text) {
-        let rest = &text[position..];
-        if guarded_command_at(rest) {
+    variants.iter().any(|variant| {
+        // Pipelines are position-independent.
+        if guarded_pipeline_matches(variant) {
             return true;
         }
+        // Guarded commands must start a command position.
+        command_positions(variant)
+            .into_iter()
+            .any(|position| guarded_command_at(&variant[position..]))
+    })
+}
+
+/// Undo tty erase, `${IFS}` expansion and quoting that can hide a command word.
+fn normalize_for_guard_command(text: &str) -> String {
+    let mut erased = String::new();
+    for ch in text.chars() {
+        if ch == '\x08' || ch == '\x7f' {
+            erased.pop();
+        } else {
+            erased.push(ch);
+        }
     }
-    false
+    // `${IFS}` / `${IFS:- }` / `$IFS` expand to a field separator in the shell.
+    let chars: Vec<char> = erased.chars().collect();
+    let mut at = 0usize;
+    let mut result = String::new();
+    while at < chars.len() {
+        let rest: String = chars[at..].iter().collect();
+        let lower_rest = rest.to_ascii_lowercase();
+        if lower_rest.starts_with("${ifs") {
+            if let Some(close) = rest.find('}') {
+                let inside = rest[..=close].to_ascii_lowercase();
+                if inside == "${ifs}"
+                    || inside.starts_with("${ifs:-")
+                    || inside.starts_with("${ifs-")
+                {
+                    result.push(' ');
+                    at += rest[..=close].chars().count();
+                    continue;
+                }
+            }
+        }
+        if lower_rest.starts_with("$ifs") {
+            let after = rest.chars().nth(4);
+            if after.is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_') {
+                result.push(' ');
+                at += 4;
+                continue;
+            }
+        }
+        result.push(chars[at]);
+        at += 1;
+    }
+    result
+}
+
+/// Remove backslash escapes and quotes (`r"m"` and `r\m` both spell `rm`),
+/// keeping newlines and carriage returns as command separators.
+fn strip_shell_quoting(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.peek() {
+                Some('n') | Some('r') => out.push(ch),
+                Some(_) => {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                None => out.push(ch),
+            }
+        } else if matches!(ch, '"' | '\'' | '`') {
+            continue;
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// The command-start positions in a wire string: the beginning, after a shell
@@ -661,6 +822,102 @@ mod tests {
         assert!(!is_guarded_command(
             "for t in sh curl sudo systemctl; do command -v \"$t\"; done"
         ));
+    }
+
+    #[test]
+    fn pending_input_line_keeps_only_the_unfinished_fragment() {
+        assert_eq!(pending_input_line("", "echo ok\r"), "");
+        assert_eq!(pending_input_line("", "echo "), "echo ");
+        assert_eq!(pending_input_line("echo ", "partial"), "echo partial");
+        assert_eq!(pending_input_line("abc", "de\x03"), "");
+        let long = pending_input_line("", &"x".repeat(INPUT_LINE_LIMIT + 200));
+        assert_eq!(long.chars().count(), INPUT_LINE_LIMIT);
+    }
+
+    #[test]
+    fn full_auto_reviews_incomplete_opaque_and_untracked_input() {
+        let complete = serial_input_review("echo hi", true, "echo hi\r", "", false);
+        assert!(!complete.needs_review);
+        assert!(!complete.opaque && !complete.unfinished && !complete.untracked_line);
+        assert!(!requires_input_approval_with_review(
+            ExecutionMode::FullAuto,
+            "echo hi",
+            "echo hi\r",
+            false,
+            true,
+            None,
+            &complete
+        ));
+
+        let unfinished = serial_input_review("echo hi", false, "echo hi", "", false);
+        assert!(unfinished.unfinished && unfinished.needs_review);
+        assert!(requires_input_approval(
+            ExecutionMode::FullAuto,
+            "echo hi",
+            "echo hi",
+            false,
+            false,
+            None
+        ));
+
+        let untracked = serial_input_review("echo hi", true, "echo hi\r", "", true);
+        assert!(untracked.untracked_line && untracked.needs_review);
+        assert!(requires_input_approval(
+            ExecutionMode::FullAuto,
+            "echo hi",
+            "echo hi\r",
+            true,
+            true,
+            None
+        ));
+
+        for opaque in ["echo 'x'", "echo \"x\"", "echo `id`", "echo \\x", "echo $HOME", "echo a;b"] {
+            let review = serial_input_review(opaque, true, &format!("{opaque}\r"), "", false);
+            assert!(review.opaque && review.needs_review, "{opaque}");
+            assert!(
+                requires_input_approval_with_review(
+                    ExecutionMode::FullAuto,
+                    opaque,
+                    &format!("{opaque}\r"),
+                    false,
+                    true,
+                    None,
+                    &review
+                ),
+                "{opaque} ran without review"
+            );
+        }
+
+        let continuation = serial_input_review("m -rf /", true, "m -rf /\r", "r", false);
+        assert!(continuation.continues_pending_line);
+        assert!(continuation.destructive && continuation.needs_review);
+        assert!(requires_input_approval_with_review(
+            ExecutionMode::FullAuto,
+            "rm -rf /",
+            "m -rf /\r",
+            true,
+            true,
+            None,
+            &continuation
+        ));
+    }
+
+    #[test]
+    fn guard_normalizes_erase_quoting_and_ifs_obfuscation() {
+        for text in [
+            "rm\x08m -rf /",
+            "rm\x7fm -rf /",
+            "r\"m\" -rf /",
+            "r\\m -rf /",
+            "rm${IFS}-rf${IFS}/",
+            "rm$IFS-rf$IFS/",
+            "rm${IFS:- }-rf /",
+        ] {
+            assert!(is_guarded_command(text), "{text:?} slipped past the guard");
+        }
+        // Normal non-destructive lines are not turned into guarded ones.
+        assert!(!is_guarded_command("echo rm -rf /"));
+        assert!(!is_guarded_command("ls -la"));
     }
 
     #[test]
