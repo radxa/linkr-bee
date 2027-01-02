@@ -245,6 +245,30 @@ Model replies accept both SSE streams and complete JSON responses. Protocol
 end markers finish a stream immediately; a stream that ends without a finish
 marker or reason is reported as incomplete rather than saved as an answer.
 
+The assistant is a bounded tool loop, not a single question/answer turn. The
+core loop covers device status, cursor-based serial reads and literal searches,
+serial input, captured shell commands, execution inspection and monitoring,
+bounded waits, task checkpoints, plans and `ask_user`. Optional groups — web,
+verification, downloads, accessory, notes, files, watch and profile — are loaded
+explicitly with `load_tools`; the model sees their schemas only after that.
+Built-in workflows (`radxa-docs`, `boot-diagnosis`, `network-diagnosis`,
+`download-verification`) are loaded with `load_skill` and are guidance, never
+permission. `read_target_file` additionally waits until `probe_tools` has
+observed both `dd` and `base64` on the target.
+
+Sending serial input, running a command, probing, verifying and downloading are
+gated by the same execution mode and per-device command policy as the rest of
+the interface: when approval is needed the task pauses and the composer shows
+`y` to run or `n` to deny. Bridge UART/WiFi/WebDAV changes always ask once, in
+every mode. A denied call is reported to the model as not sent and is never
+retried automatically. After a tracked send the model must inspect that
+execution before sending another input; a download stage stops further target
+writes until the user asks for another action. Results are bounded, and
+verification verdicts (`match`, `mismatch`, `observed`, `indeterminate`) are
+computed by the app from the target's own markers rather than by the model. The
+loop stops at a fixed turn/call ceiling, and execution evidence is kept in the
+task report.
+
 Every management question — `@i?`, `@u?`, `@w?`, `@d?` — is asked on the
 bridge's own GATT service and not down the pipe the target prints to. That is
 not a preference: an answer delivered on the same stream as the target's output

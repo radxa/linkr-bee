@@ -1,10 +1,9 @@
-//! The LLM transport — the one part of the agent this crate did not carry.
-//!
-//! Until now a prompt was a thing the view recorded and nothing ever answered.
-//! This is the answer: a streamed round trip over `reqwest` with rustls, in the
+//! The LLM transport: a streamed round trip over `reqwest` with rustls, in the
 //! three wire protocols [`crate::agent::config`] lists — OpenAI-compatible
 //! `/chat/completions` (OpenAI, DeepSeek, Ollama, vLLM and most gateways),
-//! Anthropic `/v1/messages`, and Google `generateContent`.
+//! Anthropic `/v1/messages`, and Google `generateContent`. Requests carry tool
+//! definitions; streamed or whole responses may return tool calls, which the
+//! assistant's tool loop in [`crate::agent::tools`] executes and feeds back.
 //!
 //! The protocol is a property of the request, not of the transport: one job
 //! carries the configuration it was asked for, and the URL, the headers, the
@@ -47,6 +46,149 @@ use crate::agent::usage::Usage;
 pub struct ChatMessage {
     pub role: ChatRole,
     pub content: String,
+    /// Tool calls requested by an assistant turn, in protocol order.
+    pub tool_calls: Vec<ToolCall>,
+    /// Anthropic thinking blocks that must be returned unchanged with an
+    /// assistant tool-call turn. Empty for the other protocols.
+    pub thinking: Vec<ThinkingBlock>,
+    /// The call a tool result answers, when `role` is [`ChatRole::Tool`].
+    pub tool_call_id: Option<String>,
+    /// The tool name a result belongs to (used by protocols without result ids).
+    pub name: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn new(role: ChatRole, content: impl Into<String>) -> Self {
+        ChatMessage {
+            role,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            thinking: Vec::new(),
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn assistant_with_calls(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
+        ChatMessage::assistant_with_calls_and_thinking(content, tool_calls, Vec::new())
+    }
+
+    pub fn assistant_with_calls_and_thinking(
+        content: impl Into<String>,
+        tool_calls: Vec<ToolCall>,
+        thinking: Vec<ThinkingBlock>,
+    ) -> Self {
+        ChatMessage {
+            role: ChatRole::Assistant,
+            content: content.into(),
+            tool_calls,
+            thinking,
+            tool_call_id: None,
+            name: None,
+        }
+    }
+
+    pub fn tool_result(call: &ToolCall, content: impl Into<String>) -> Self {
+        ChatMessage {
+            role: ChatRole::Tool,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            thinking: Vec::new(),
+            tool_call_id: Some(call.id.clone()),
+            name: Some(call.name.clone()),
+        }
+    }
+}
+
+/// One tool the model may call, with its JSON Schema as a string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolSpec {
+    pub name: String,
+    pub description: String,
+    pub parameters: String,
+}
+
+/// One tool call the model asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    /// The arguments as a JSON object string.
+    pub arguments: String,
+}
+
+/// An Anthropic thinking block that has to be replayed verbatim.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThinkingBlock {
+    Thinking { thinking: String, signature: String },
+    Redacted { data: String },
+}
+
+/// Tool calls assembled while a stream is read. Providers number streamed
+/// pieces differently: OpenAI's `index` is the position among tool calls,
+/// while Anthropic's is the content-block index (where a text block may take
+/// block 0 and the first tool call sits at block 1), so the two are tracked
+/// separately instead of assuming one shared number.
+#[derive(Default, Debug)]
+struct ToolCallCollector {
+    calls: Vec<ToolCall>,
+    anthropic_blocks: Vec<(usize, usize)>,
+    anthropic_delta_seen: Vec<usize>,
+    thinking: Vec<ThinkingBlock>,
+    anthropic_thinking_blocks: Vec<(usize, usize)>,
+}
+
+impl ToolCallCollector {
+    /// The call belonging to an Anthropic content block, created on first use.
+    fn block(&mut self, index: usize) -> &mut ToolCall {
+        if let Some(&(_, pos)) = self.anthropic_blocks.iter().find(|(block, _)| *block == index) {
+            return &mut self.calls[pos];
+        }
+        let pos = self.calls.len();
+        self.calls.push(ToolCall {
+            id: String::new(),
+            name: String::new(),
+            arguments: String::new(),
+        });
+        self.anthropic_blocks.push((index, pos));
+        &mut self.calls[pos]
+    }
+
+    /// Finished calls, dropping placeholders whose name never arrived and
+    /// normalising an empty argument string to an empty object.
+    fn into_parts(self) -> (Vec<ToolCall>, Vec<ThinkingBlock>) {
+        let calls = self
+            .calls
+            .into_iter()
+            .filter(|call| !call.name.trim().is_empty())
+            .enumerate()
+            .map(|(index, mut call)| {
+                if call.id.trim().is_empty() {
+                    call.id = format!("call_{}", index + 1);
+                }
+                call.arguments = normalize_arguments(&call.arguments);
+                call
+            })
+            .collect();
+        (calls, self.thinking)
+    }
+
+    fn ensure_thinking_block(&mut self, index: usize) -> &mut ThinkingBlock {
+        if let Some(&(_, pos)) = self
+            .anthropic_thinking_blocks
+            .iter()
+            .find(|(block, _)| *block == index)
+        {
+            return &mut self.thinking[pos];
+        }
+        let pos = self.thinking.len();
+        self.thinking.push(ThinkingBlock::Thinking {
+            thinking: String::new(),
+            signature: String::new(),
+        });
+        self.anthropic_thinking_blocks.push((index, pos));
+        &mut self.thinking[pos]
+    }
 }
 
 /// Who said it, in the API's own words.
@@ -55,6 +197,7 @@ pub enum ChatRole {
     System,
     User,
     Assistant,
+    Tool,
 }
 
 impl ChatRole {
@@ -64,6 +207,7 @@ impl ChatRole {
             ChatRole::System => "system",
             ChatRole::User => "user",
             ChatRole::Assistant => "assistant",
+            ChatRole::Tool => "tool",
         }
     }
 }
@@ -83,6 +227,12 @@ pub enum Progress {
     Done(Usage),
     /// The reply is over and there is no answer.
     Failed(Failure),
+    /// The model asked for tools instead of (or before) its final answer.
+    ToolCalls {
+        calls: Vec<ToolCall>,
+        usage: Usage,
+        thinking: Vec<ThinkingBlock>,
+    },
 }
 
 /// A reply keeps its task identity even if its worker exits without sending.
@@ -108,6 +258,10 @@ pub struct Completion {
     pub text: String,
     /// Token accounting, when the provider reported it.
     pub usage: Usage,
+    /// Tool calls the model requested, if any.
+    pub tool_calls: Vec<ToolCall>,
+    /// Anthropic thinking blocks accompanying a tool-call turn.
+    pub thinking: Vec<ThinkingBlock>,
 }
 
 /// Why there is no completion.
@@ -161,6 +315,7 @@ impl Failure {
 struct Job {
     config: AgentConfig,
     messages: Vec<ChatMessage>,
+    tools: Vec<ToolSpec>,
     reply: Option<Sender<(String, Progress)>>,
     /// The task this answers, so a reply can be matched to the goal it belongs
     /// to when it arrives out of order.
@@ -221,7 +376,11 @@ impl AgentClient {
                 // The reply channel is moved out first, because the stream sends
                 // through it as it goes rather than once at the end.
                 let reply = job.reply.take();
-                runtime.block_on(send_stream(&job, reply));
+                // One task per request so a slow model cannot hold every other
+                // conversation behind its own stream.
+                runtime.spawn(async move {
+                    send_stream(&job, reply).await;
+                });
             }
         });
         AgentClient { jobs: tx }
@@ -243,6 +402,7 @@ impl AgentClient {
         let job = Job {
             config,
             messages,
+            tools: Vec::new(),
             reply: Some(tx),
             task_id: task_id.to_string(),
         };
@@ -257,6 +417,20 @@ impl AgentClient {
                     return Ok(Completion {
                         text,
                         usage: reported,
+                        tool_calls: Vec::new(),
+                        thinking: Vec::new(),
+                    })
+                }
+                Ok((_, Progress::ToolCalls {
+                    calls,
+                    usage,
+                    thinking,
+                })) => {
+                    return Ok(Completion {
+                        text,
+                        usage,
+                        tool_calls: calls,
+                        thinking,
                     })
                 }
                 Ok((_, Progress::Failed(failure))) => return Err(failure),
@@ -276,10 +450,22 @@ impl AgentClient {
         config: AgentConfig,
         messages: Vec<ChatMessage>,
     ) -> Option<Receiver<(String, Progress)>> {
+        self.submit_with_tools(task_id, config, messages, Vec::new())
+    }
+
+    /// Ask without waiting, advertising a tool list to the model.
+    pub fn submit_with_tools(
+        &self,
+        task_id: &str,
+        config: AgentConfig,
+        messages: Vec<ChatMessage>,
+        tools: Vec<ToolSpec>,
+    ) -> Option<Receiver<(String, Progress)>> {
         let (tx, rx) = mpsc::channel();
         let job = Job {
             config,
             messages,
+            tools,
             reply: Some(tx),
             task_id: task_id.to_string(),
         };
@@ -301,7 +487,7 @@ impl AgentClient {
 /// readers below take the single-message shape as well: the reply arrives whole
 /// and the same code path reads it.
 async fn send_stream(job: &Job, reply: Option<Sender<(String, Progress)>>) {
-    let key = job.config.api_key.clone();
+    let key = job.config.api_key.trim().to_string();
     let provider = job.config.provider;
     let url = endpoint_url(&job.config);
 
@@ -311,7 +497,7 @@ async fn send_stream(job: &Job, reply: Option<Sender<(String, Progress)>>) {
         // Accept SSE, because a provider that supports both will otherwise
         // answer with JSON and the deltas would never arrive.
         .header("accept", "text/event-stream")
-        .body(request_body(&job.config, &job.messages, true));
+        .body(request_body(&job.config, &job.messages, &job.tools, true));
     request = authorize(request, &job.config);
     for (name, value) in &job.config.headers {
         request = request.header(name.as_str(), value.as_str());
@@ -351,20 +537,41 @@ async fn send_stream(job: &Job, reply: Option<Sender<(String, Progress)>>) {
         });
     if is_json {
         match response.text().await {
-            Ok(body) => match whole_text(provider, &body) {
-                Some(text)
-                    if !text.is_empty()
-                        && field(&body, "error").is_none_or(|error| error.trim() == "null") =>
+            Ok(body) => {
+                if let Some(error) =
+                    field(&body, "error").filter(|error| error.trim() != "null")
                 {
-                    send(&reply, &job.task_id, Progress::Delta(text));
                     send(
                         &reply,
                         &job.task_id,
-                        Progress::Done(usage_of(provider, &body).unwrap_or_default()),
+                        Progress::Failed(Failure::Unreachable(redact(error, &key))),
                     );
+                    return;
                 }
-                _ => send(&reply, &job.task_id, Progress::Failed(Failure::Malformed)),
-            },
+                match parse_whole(provider, &body) {
+                    Some(completion)
+                        if !completion.text.is_empty() || !completion.tool_calls.is_empty() =>
+                    {
+                        if !completion.text.is_empty() {
+                            send(&reply, &job.task_id, Progress::Delta(completion.text));
+                        }
+                        if completion.tool_calls.is_empty() {
+                            send(&reply, &job.task_id, Progress::Done(completion.usage));
+                        } else {
+                            send(
+                                &reply,
+                                &job.task_id,
+                                Progress::ToolCalls {
+                                    calls: completion.tool_calls,
+                                    usage: completion.usage,
+                                    thinking: completion.thinking,
+                                },
+                            );
+                        }
+                    }
+                    _ => send(&reply, &job.task_id, Progress::Failed(Failure::Malformed)),
+                }
+            }
             Err(why) => send(
                 &reply,
                 &job.task_id,
@@ -388,10 +595,24 @@ async fn send_stream(job: &Job, reply: Option<Sender<(String, Progress)>>) {
     let mut saw_text = false;
     let mut usage = Usage::default();
     let mut finished = false;
-    while let Some(chunk) = stream.next().await {
-        let bytes = match chunk {
-            Ok(bytes) => bytes,
-            Err(why) => {
+    let mut tool_calls = ToolCallCollector::default();
+    let mut flush_pending = false;
+    loop {
+        let next = if flush_pending {
+            None
+        } else {
+            stream.next().await
+        };
+        match next {
+            Some(Ok(bytes)) => {
+                carry.extend_from_slice(&bytes);
+                let decoded = decode_utf8(&mut carry);
+                if decoded.is_empty() {
+                    continue;
+                }
+                buffer.push_str(&decoded);
+            }
+            Some(Err(why)) => {
                 send(
                     &reply,
                     &job.task_id,
@@ -399,17 +620,30 @@ async fn send_stream(job: &Job, reply: Option<Sender<(String, Progress)>>) {
                 );
                 return;
             }
-        };
-        carry.extend_from_slice(&bytes);
-        let decoded = decode_utf8(&mut carry);
-        if decoded.is_empty() {
+            None => {
+                if flush_pending {
+                    break;
+                }
+                if !carry.is_empty() {
+                    buffer.push_str(&String::from_utf8_lossy(&carry));
+                    carry.clear();
+                }
+                if buffer.trim().is_empty() {
+                    break;
+                }
+                // Some servers close after the last data line without its
+                // terminating blank line. Treat that tail as one final event.
+                buffer.push_str("\n\n");
+                flush_pending = true;
+            }
+        }
+        if buffer.is_empty() {
             continue;
         }
-        buffer.push_str(&decoded);
         // Every event in the chunk is read, and any text it holds is sent as
         // one delta: a chunk is a unit of what arrived, and one delta per chunk
         // is what the interface renders on.
-        let batch = read_events(provider, &mut buffer, &mut usage);
+        let batch = read_events_with_tools(provider, &mut buffer, &mut usage, &mut tool_calls);
         if let Some(error) = batch.error {
             send(
                 &reply,
@@ -423,17 +657,30 @@ async fn send_stream(job: &Job, reply: Option<Sender<(String, Progress)>>) {
             saw_text = true;
             send(&reply, &job.task_id, Progress::Delta(batch.text));
         }
-        if batch.done {
+        if batch.done || flush_pending {
             break;
         }
     }
-    if !saw_text || !finished {
+    let (tool_calls, thinking) = tool_calls.into_parts();
+    if (!saw_text && tool_calls.is_empty()) || !finished {
         // Neither an empty body nor EOF midway through a reply is a completed
         // answer. Only a protocol end marker or finish reason proves that.
         send(&reply, &job.task_id, Progress::Failed(Failure::Malformed));
         return;
     }
-    send(&reply, &job.task_id, Progress::Done(usage));
+    if tool_calls.is_empty() {
+        send(&reply, &job.task_id, Progress::Done(usage));
+    } else {
+        send(
+            &reply,
+            &job.task_id,
+            Progress::ToolCalls {
+                calls: tool_calls,
+                usage,
+                thinking,
+            },
+        );
+    }
 }
 
 /// Push one step into the reply channel, if there is one.
@@ -550,7 +797,18 @@ struct EventBatch {
     error: Option<String>,
 }
 
+#[cfg(test)]
 fn read_events(provider: &str, buffer: &mut String, usage: &mut Usage) -> EventBatch {
+    let mut calls = ToolCallCollector::default();
+    read_events_with_tools(provider, buffer, usage, &mut calls)
+}
+
+fn read_events_with_tools(
+    provider: &str,
+    buffer: &mut String,
+    usage: &mut Usage,
+    calls: &mut ToolCallCollector,
+) -> EventBatch {
     let mut batch = EventBatch::default();
     while let Some((event, rest)) = next_event(buffer) {
         *buffer = rest;
@@ -575,12 +833,14 @@ fn read_events(provider: &str, buffer: &mut String, usage: &mut Usage) -> EventB
                 batch.finished |= batch.done;
             }
             crate::agent::config::GOOGLE_GENERATIVE_AI => {
-                batch.done = field(payload, "candidates")
+                // Gemini can send its final usageMetadata in a chunk after the
+                // candidate that names finishReason. Mark the reply finished,
+                // but keep reading until EOF so that trailing bill is not lost.
+                batch.finished |= field(payload, "candidates")
                     .and_then(first_element)
                     .and_then(|candidate| field(candidate, "finishReason"))
                     .and_then(unquote)
                     .is_some_and(|reason| !reason.is_empty());
-                batch.finished |= batch.done;
             }
             _ => {
                 if let Some(choice) = field(payload, "choices").and_then(first_element) {
@@ -591,6 +851,7 @@ fn read_events(provider: &str, buffer: &mut String, usage: &mut Usage) -> EventB
                 }
             }
         }
+        merge_tool_calls(provider, payload, calls);
         // Text and usage are read from the same event, not one *or* the
         // other: several providers — every gateway that reports the bill in
         // its last delta rather than in an event of its own — put the usage
@@ -636,18 +897,318 @@ fn drain_events(provider: &str, buffer: &mut String, usage: &mut Usage) -> Strin
     read_events(provider, buffer, usage).text
 }
 
-/// The complete JSON shapes used when a gateway does not stream.
-fn whole_text(provider: &str, body: &str) -> Option<String> {
-    if provider != crate::agent::config::ANTHROPIC_MESSAGES {
-        return text_of(provider, body);
-    }
-    let mut text = String::new();
-    for block in array_elements(field(body, "content")?) {
-        if field(block, "type").and_then(unquote).as_deref() == Some("text") {
-            text.push_str(&unquote(field(block, "text")?)?);
+/// Merge whatever tool-call shape one event carries into the running list.
+fn merge_tool_calls(provider: &str, payload: &str, collector: &mut ToolCallCollector) {
+    match provider {
+        crate::agent::config::ANTHROPIC_MESSAGES => {
+            let event_type = field(payload, "type").and_then(unquote).unwrap_or_default();
+            let index = field(payload, "index")
+                .and_then(|raw| raw.trim().parse::<usize>().ok())
+                .unwrap_or(collector.calls.len());
+            if event_type == "content_block_start" {
+                if let Some(block) = field(payload, "content_block") {
+                    match field(block, "type").and_then(unquote).as_deref() {
+                        Some("tool_use") => {
+                            let call = collector.block(index);
+                            call.id = field(block, "id").and_then(unquote).unwrap_or_default();
+                            call.name = field(block, "name").and_then(unquote).unwrap_or_default();
+                            if let Some(input) = field(block, "input") {
+                                let input = input.trim();
+                                if !input.is_empty() && input != "{}" {
+                                    call.arguments = input.to_string();
+                                }
+                            }
+                        }
+                        Some("thinking") => {
+                            let block_text = field(block, "thinking")
+                                .and_then(unquote)
+                                .unwrap_or_default();
+                            let signature = field(block, "signature")
+                                .and_then(unquote)
+                                .unwrap_or_default();
+                            let slot = collector.ensure_thinking_block(index);
+                            if let ThinkingBlock::Thinking {
+                                thinking,
+                                signature: sig,
+                            } = slot
+                            {
+                                thinking.push_str(&block_text);
+                                sig.push_str(&signature);
+                            }
+                        }
+                        Some("redacted_thinking") => {
+                            let data = field(block, "data")
+                                .and_then(unquote)
+                                .unwrap_or_default();
+                            let slot = collector.ensure_thinking_block(index);
+                            *slot = ThinkingBlock::Redacted { data };
+                        }
+                        _ => {}
+                    }
+                }
+            } else if event_type == "content_block_delta" {
+                if let Some(delta) = field(payload, "delta") {
+                    match field(delta, "type").and_then(unquote).as_deref() {
+                        Some("input_json_delta") => {
+                            if let Some(part) = field(delta, "partial_json").and_then(unquote) {
+                                // A non-empty input on content_block_start is a
+                                // complete argument object from a gateway that
+                                // does not stream deltas. If deltas do follow,
+                                // they replace that seed on the first piece.
+                                if !collector.anthropic_delta_seen.contains(&index) {
+                                    collector.anthropic_delta_seen.push(index);
+                                    collector.block(index).arguments.clear();
+                                }
+                                collector.block(index).arguments.push_str(&part);
+                            }
+                        }
+                        Some("thinking_delta") => {
+                            if let Some(part) = field(delta, "thinking").and_then(unquote) {
+                                let slot = collector.ensure_thinking_block(index);
+                                if let ThinkingBlock::Thinking { thinking, .. } = slot {
+                                    thinking.push_str(&part);
+                                }
+                            }
+                        }
+                        Some("signature_delta") => {
+                            if let Some(part) = field(delta, "signature").and_then(unquote) {
+                                let slot = collector.ensure_thinking_block(index);
+                                if let ThinkingBlock::Thinking { signature, .. } = slot {
+                                    signature.push_str(&part);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        crate::agent::config::GOOGLE_GENERATIVE_AI => {
+            if let Some(parts) = field(payload, "candidates")
+                .and_then(first_element)
+                .and_then(|candidate| field(candidate, "content"))
+                .and_then(|content| field(content, "parts"))
+            {
+                for part in array_elements(parts) {
+                    if let Some(call) = field(part, "functionCall") {
+                        let name = field(call, "name").and_then(unquote).unwrap_or_default();
+                        let args = field(call, "args").unwrap_or("{}").to_string();
+                        if !name.is_empty() {
+                            let id = format!("call_{}", collector.calls.len() + 1);
+                            collector.calls.push(ToolCall {
+                                id,
+                                name,
+                                arguments: normalize_arguments(&args),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            let choices = field(payload, "choices");
+            let choice = choices.and_then(first_element);
+            if let Some(choice) = choice {
+                if let Some(delta) = field(choice, "delta") {
+                    if let Some(tc) = field(delta, "tool_calls") {
+                        for item in array_elements(tc) {
+                            let index = field(item, "index")
+                                .and_then(|raw| raw.trim().parse::<usize>().ok())
+                                .unwrap_or(collector.calls.len());
+                            while collector.calls.len() <= index {
+                                collector.calls.push(ToolCall {
+                                    id: String::new(),
+                                    name: String::new(),
+                                    arguments: String::new(),
+                                });
+                            }
+                            let target = &mut collector.calls[index];
+                            if let Some(id) = field(item, "id").and_then(unquote) {
+                                if !id.is_empty() {
+                                    target.id = id;
+                                }
+                            }
+                            if let Some(function) = field(item, "function") {
+                                if let Some(name) = field(function, "name").and_then(unquote) {
+                                    if !name.is_empty() {
+                                        target.name = name;
+                                    }
+                                }
+                                if let Some(args) = field(function, "arguments").and_then(unquote) {
+                                    target.arguments.push_str(&args);
+                                }
+                            }
+                        }
+                    }
+                } else if let Some(message) = field(choice, "message") {
+                    parse_openai_tool_calls(message, &mut collector.calls);
+                }
+            }
         }
     }
-    Some(text)
+}
+
+fn parse_openai_tool_calls(message: &str, calls: &mut Vec<ToolCall>) {
+    let Some(tc) = field(message, "tool_calls") else {
+        return;
+    };
+    let base = calls.len();
+    for (i, item) in array_elements(tc).into_iter().enumerate() {
+        let id = field(item, "id")
+            .and_then(unquote)
+            .filter(|id| !id.is_empty())
+            .unwrap_or_else(|| format!("call_{}", base + i + 1));
+        let Some(function) = field(item, "function") else {
+            continue;
+        };
+        let name = field(function, "name").and_then(unquote).unwrap_or_default();
+        let arguments = field(function, "arguments")
+            .and_then(unquote)
+            .map(|a| normalize_arguments(&a))
+            .unwrap_or_else(|| "{}".to_string());
+        if !name.is_empty() {
+            calls.push(ToolCall {
+                id,
+                name,
+                arguments,
+            });
+        }
+    }
+}
+
+/// Tool arguments must be one JSON object. Some providers send an empty string
+/// for a tool that takes no arguments, and an arguments string wrapped in an
+/// object is kept as it came.
+fn normalize_arguments(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if is_json_object(trimmed) {
+        trimmed.to_string()
+    } else {
+        "{}".to_string()
+    }
+}
+
+/// Pull a whole completion out of a non-streaming response.
+fn parse_whole(provider: &str, body: &str) -> Option<Completion> {
+    match provider {
+        crate::agent::config::ANTHROPIC_MESSAGES => {
+            let mut text = String::new();
+            let mut calls = Vec::new();
+            let mut thinking = Vec::new();
+            let mut index = 0usize;
+            for block in array_elements(field(body, "content")?) {
+                match field(block, "type").and_then(unquote).as_deref() {
+                    Some("text") => {
+                        if let Some(part) = field(block, "text").and_then(unquote) {
+                            text.push_str(&part);
+                        }
+                    }
+                    Some("thinking") => {
+                        let thinking_text = field(block, "thinking")
+                            .and_then(unquote)
+                            .unwrap_or_default();
+                        let signature = field(block, "signature")
+                            .and_then(unquote)
+                            .unwrap_or_default();
+                        thinking.push(ThinkingBlock::Thinking {
+                            thinking: thinking_text,
+                            signature,
+                        });
+                    }
+                    Some("redacted_thinking") => {
+                        let data = field(block, "data")
+                            .and_then(unquote)
+                            .unwrap_or_default();
+                        thinking.push(ThinkingBlock::Redacted { data });
+                    }
+                    Some("tool_use") => {
+                        let id = field(block, "id")
+                            .and_then(unquote)
+                            .unwrap_or_else(|| format!("call_{}", index + 1));
+                        let name = field(block, "name").and_then(unquote).unwrap_or_default();
+                        let arguments = field(block, "input")
+                            .map(|raw| normalize_arguments(raw))
+                            .unwrap_or_else(|| "{}".to_string());
+                        if !name.is_empty() {
+                            calls.push(ToolCall {
+                                id,
+                                name,
+                                arguments,
+                            });
+                        }
+                        index += 1;
+                    }
+                    _ => {}
+                }
+            }
+            if text.is_empty() && calls.is_empty() {
+                return None;
+            }
+            Some(Completion {
+                text,
+                usage: usage_of(provider, body).unwrap_or_default(),
+                tool_calls: calls,
+                thinking,
+            })
+        }
+        crate::agent::config::GOOGLE_GENERATIVE_AI => {
+            let mut text = String::new();
+            let mut calls = Vec::new();
+            let parts = field(body, "candidates")
+                .and_then(first_element)
+                .and_then(|candidate| field(candidate, "content"))
+                .and_then(|content| field(content, "parts"))?;
+            for part in array_elements(parts) {
+                if field(part, "thought").is_some_and(|raw| raw.trim() == "true") {
+                    continue;
+                }
+                if let Some(part_text) = field(part, "text").and_then(unquote) {
+                    text.push_str(&part_text);
+                }
+                if let Some(call) = field(part, "functionCall") {
+                    let name = field(call, "name").and_then(unquote).unwrap_or_default();
+                    let arguments = field(call, "args")
+                        .map(normalize_arguments)
+                        .unwrap_or_else(|| "{}".to_string());
+                    if !name.is_empty() {
+                        calls.push(ToolCall {
+                            id: format!("call_{}", calls.len() + 1),
+                            name,
+                            arguments,
+                        });
+                    }
+                }
+            }
+            if text.is_empty() && calls.is_empty() {
+                return None;
+            }
+            Some(Completion {
+                text,
+                usage: usage_of(provider, body).unwrap_or_default(),
+                tool_calls: calls,
+                thinking: Vec::new(),
+            })
+        }
+        _ => {
+            let first = field(body, "choices").and_then(first_element)?;
+            let message = field(first, "message")?;
+            let text = field(message, "content")
+                .and_then(unquote)
+                .unwrap_or_default();
+            let mut calls = Vec::new();
+            parse_openai_tool_calls(message, &mut calls);
+            if text.is_empty() && calls.is_empty() {
+                return None;
+            }
+            let usage = field(body, "usage").map(parse_usage).unwrap_or_default();
+            Some(Completion {
+                text,
+                usage,
+                tool_calls: calls,
+                thinking: Vec::new(),
+            })
+        }
+    }
 }
 
 /// Decode the valid UTF-8 prefix of `bytes`, holding an unfinished character
@@ -836,12 +1397,21 @@ fn google_usage(event: &str) -> Option<Usage> {
 /// the full URL as often as the base one, and a user who pastes what the docs
 /// said would otherwise be sent to `…/chat/completions/chat/completions` — a
 /// 404 with no body to explain it.
-fn chat_url(endpoint: &str) -> String {
-    let base = endpoint.trim().trim_end_matches('/');
-    if base.ends_with("/chat/completions") {
-        return base.to_string();
+fn split_url_suffix(url: &str) -> (&str, &str) {
+    if let Some(at) = url.find(['?', '#']) {
+        (&url[..at], &url[at..])
+    } else {
+        (url, "")
     }
-    format!("{base}/chat/completions")
+}
+
+fn chat_url(endpoint: &str) -> String {
+    let (path, suffix) = split_url_suffix(endpoint.trim());
+    let base = path.trim_end_matches('/');
+    if base.ends_with("/chat/completions") {
+        return format!("{base}{suffix}");
+    }
+    format!("{base}/chat/completions{suffix}")
 }
 
 /// The URL one request goes to: the protocol's own path on the configured
@@ -866,14 +1436,15 @@ fn endpoint_url(config: &AgentConfig) -> String {
 /// (`…/anthropic`, the shape DeepSeek documents) gets the version added, and
 /// one that names the whole path is left exactly as it is.
 fn messages_url(endpoint: &str) -> String {
-    let base = endpoint.trim().trim_end_matches('/');
+    let (path, suffix) = split_url_suffix(endpoint.trim());
+    let base = path.trim_end_matches('/');
     if base.ends_with("/messages") {
-        return base.to_string();
+        return format!("{base}{suffix}");
     }
     if base.ends_with("/v1") {
-        return format!("{base}/messages");
+        return format!("{base}/messages{suffix}");
     }
-    format!("{base}/v1/messages")
+    format!("{base}/v1/messages{suffix}")
 }
 
 /// The Gemini streaming URL: `…/models/<model>:streamGenerateContent?alt=sse`.
@@ -881,12 +1452,38 @@ fn messages_url(endpoint: &str) -> String {
 /// The model is part of the path rather than of the body, and `alt=sse` is what
 /// makes the answer a stream: without it the SDK-shaped endpoint answers with
 /// one buffered JSON array instead of the `data:` lines this reader knows.
-fn generate_content_url(endpoint: &str, model: &str) -> String {
-    let base = endpoint.trim().trim_end_matches('/');
-    if base.contains(":streamGenerateContent") {
-        return base.to_string();
+fn google_stream_url(path: &str, suffix: &str) -> String {
+    if suffix.contains("alt=") {
+        return format!("{path}{suffix}");
     }
-    format!("{base}/models/{model}:streamGenerateContent?alt=sse")
+    let (query, fragment) = match suffix.split_once('#') {
+        Some((query, fragment)) => (query, format!("#{fragment}")),
+        None => (suffix, String::new()),
+    };
+    let query = if query.is_empty() || query == "?" {
+        "?alt=sse".to_string()
+    } else {
+        format!("{query}&alt=sse")
+    };
+    format!("{path}{query}{fragment}")
+}
+
+fn generate_content_url(endpoint: &str, model: &str) -> String {
+    let (path, suffix) = split_url_suffix(endpoint.trim());
+    let base = path.trim_end_matches('/');
+    if let Some(prefix) = base.strip_suffix(":generateContent") {
+        return google_stream_url(
+            &format!("{prefix}:streamGenerateContent"),
+            suffix,
+        );
+    }
+    if base.ends_with(":streamGenerateContent") {
+        return google_stream_url(base, suffix);
+    }
+    google_stream_url(
+        &format!("{base}/models/{model}:streamGenerateContent"),
+        suffix,
+    )
 }
 
 /// Add the protocol's own headers, the credential among them.
@@ -925,11 +1522,220 @@ fn authorize(request: reqwest::RequestBuilder, config: &AgentConfig) -> reqwest:
 /// per protocol rather than one function with three sets of branches, because
 /// the protocols disagree about where the system prompt goes, what the
 /// assistant's role is called, and whether streaming is in the URL or the body.
-fn request_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool) -> String {
+fn request_body(
+    config: &AgentConfig,
+    messages: &[ChatMessage],
+    tools: &[ToolSpec],
+    stream: bool,
+) -> String {
     match config.provider {
-        crate::agent::config::ANTHROPIC_MESSAGES => anthropic_body(config, messages, stream),
-        crate::agent::config::GOOGLE_GENERATIVE_AI => google_body(config, messages),
-        _ => completions_body(config, messages, stream),
+        crate::agent::config::ANTHROPIC_MESSAGES => anthropic_body(config, messages, tools, stream),
+        crate::agent::config::GOOGLE_GENERATIVE_AI => google_body(config, messages, tools),
+        _ => completions_body(config, messages, tools, stream),
+    }
+}
+
+/// Use a JSON object string verbatim when it looks like one; otherwise send
+/// an empty object so a malformed schema cannot break the whole request.
+fn raw_json_object(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if is_json_object(trimmed) {
+        trimmed.to_string()
+    } else {
+        "{}".to_string()
+    }
+}
+
+/// Whether `text` is one syntactically valid JSON object.
+///
+/// The cheap start/end check let a model's half-finished or prose-wrapped
+/// arguments through, and embedding that text unquoted in the next request
+/// produced a body the provider could not parse.
+pub(crate) fn is_json_object(text: &str) -> bool {
+    let trimmed = text.trim();
+    if !trimmed.starts_with('{') {
+        return false;
+    }
+    let mut parser = JsonSyntax {
+        bytes: trimmed.as_bytes(),
+        at: 0,
+    };
+    parser.value() && parser.at == trimmed.len() && trimmed.ends_with('}')
+}
+
+struct JsonSyntax<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl JsonSyntax<'_> {
+    fn value(&mut self) -> bool {
+        self.space();
+        let Some(&byte) = self.bytes.get(self.at) else {
+            return false;
+        };
+        match byte {
+            b'{' => self.object(),
+            b'[' => self.array(),
+            b'"' => self.string(),
+            b't' => self.literal(b"true"),
+            b'f' => self.literal(b"false"),
+            b'n' => self.literal(b"null"),
+            b'-' | b'0'..=b'9' => self.number(),
+            _ => false,
+        }
+    }
+
+    fn space(&mut self) {
+        while matches!(
+            self.bytes.get(self.at),
+            Some(b' ' | b'\n' | b'\r' | b'\t')
+        ) {
+            self.at += 1;
+        }
+    }
+
+    fn literal(&mut self, word: &[u8]) -> bool {
+        if self.bytes[self.at..].starts_with(word) {
+            self.at += word.len();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn object(&mut self) -> bool {
+        self.at += 1;
+        self.space();
+        if self.bytes.get(self.at) == Some(&b'}') {
+            self.at += 1;
+            return true;
+        }
+        loop {
+            self.space();
+            if self.bytes.get(self.at) != Some(&b'"') || !self.string() {
+                return false;
+            }
+            self.space();
+            if self.bytes.get(self.at) != Some(&b':') {
+                return false;
+            }
+            self.at += 1;
+            if !self.value() {
+                return false;
+            }
+            self.space();
+            match self.bytes.get(self.at) {
+                Some(b',') => self.at += 1,
+                Some(b'}') => {
+                    self.at += 1;
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn array(&mut self) -> bool {
+        self.at += 1;
+        self.space();
+        if self.bytes.get(self.at) == Some(&b']') {
+            self.at += 1;
+            return true;
+        }
+        loop {
+            if !self.value() {
+                return false;
+            }
+            self.space();
+            match self.bytes.get(self.at) {
+                Some(b',') => self.at += 1,
+                Some(b']') => {
+                    self.at += 1;
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    fn string(&mut self) -> bool {
+        if self.bytes.get(self.at) != Some(&b'"') {
+            return false;
+        }
+        self.at += 1;
+        while let Some(&byte) = self.bytes.get(self.at) {
+            match byte {
+                b'"' => {
+                    self.at += 1;
+                    return true;
+                }
+                b'\\' => {
+                    self.at += 1;
+                    let Some(&escape) = self.bytes.get(self.at) else {
+                        return false;
+                    };
+                    if escape == b'u' {
+                        for _ in 0..4 {
+                            self.at += 1;
+                            if !self
+                                .bytes
+                                .get(self.at)
+                                .is_some_and(|b| b.is_ascii_hexdigit())
+                            {
+                                return false;
+                            }
+                        }
+                        self.at += 1;
+                    } else if matches!(escape, b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') {
+                        self.at += 1;
+                    } else {
+                        return false;
+                    }
+                }
+                0..=0x1f => return false,
+                _ => self.at += 1,
+            }
+        }
+        false
+    }
+
+    fn number(&mut self) -> bool {
+        if self.bytes.get(self.at) == Some(&b'-') {
+            self.at += 1;
+        }
+        match self.bytes.get(self.at) {
+            Some(b'0') => self.at += 1,
+            Some(b'1'..=b'9') => {
+                self.at += 1;
+                while self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                    self.at += 1;
+                }
+            }
+            _ => return false,
+        }
+        if self.bytes.get(self.at) == Some(&b'.') {
+            self.at += 1;
+            if !self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                return false;
+            }
+            while self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                self.at += 1;
+            }
+        }
+        if matches!(self.bytes.get(self.at), Some(b'e' | b'E')) {
+            self.at += 1;
+            if matches!(self.bytes.get(self.at), Some(b'+' | b'-')) {
+                self.at += 1;
+            }
+            if !self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                return false;
+            }
+            while self.bytes.get(self.at).is_some_and(u8::is_ascii_digit) {
+                self.at += 1;
+            }
+        }
+        true
     }
 }
 
@@ -946,7 +1752,12 @@ fn uses_max_completion_tokens(model: &str) -> bool {
 }
 
 /// The OpenAI-compatible body.
-fn completions_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool) -> String {
+fn completions_body(
+    config: &AgentConfig,
+    messages: &[ChatMessage],
+    tools: &[ToolSpec],
+    stream: bool,
+) -> String {
     let mut out = String::from("{\"model\":");
     out.push_str(&crate::agent::tasks::json_string(&config.model));
     out.push_str(",\"messages\":[");
@@ -956,16 +1767,67 @@ fn completions_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool
         }
         out.push_str("{\"role\":");
         out.push_str(&crate::agent::tasks::json_string(message.role.as_str()));
-        out.push_str(",\"content\":");
-        out.push_str(&crate::agent::tasks::json_string(&message.content));
+        match message.role {
+            ChatRole::Tool => {
+                if let Some(id) = &message.tool_call_id {
+                    out.push_str(",\"tool_call_id\":");
+                    out.push_str(&crate::agent::tasks::json_string(id));
+                }
+                out.push_str(",\"content\":");
+                out.push_str(&crate::agent::tasks::json_string(&message.content));
+            }
+            ChatRole::Assistant if !message.tool_calls.is_empty() => {
+                if message.content.is_empty() {
+                    out.push_str(",\"content\":null");
+                } else {
+                    out.push_str(",\"content\":");
+                    out.push_str(&crate::agent::tasks::json_string(&message.content));
+                }
+                out.push_str(",\"tool_calls\":[");
+                for (j, call) in message.tool_calls.iter().enumerate() {
+                    if j > 0 {
+                        out.push(',');
+                    }
+                    out.push_str("{\"id\":");
+                    out.push_str(&crate::agent::tasks::json_string(&call.id));
+                    out.push_str(",\"type\":\"function\",\"function\":{\"name\":");
+                    out.push_str(&crate::agent::tasks::json_string(&call.name));
+                    out.push_str(",\"arguments\":");
+                    out.push_str(&crate::agent::tasks::json_string(&call.arguments));
+                    out.push_str("}}");
+                }
+                out.push(']');
+            }
+            _ => {
+                out.push_str(",\"content\":");
+                out.push_str(&crate::agent::tasks::json_string(&message.content));
+            }
+        }
         out.push('}');
+    }
+    out.push(']');
+    if !tools.is_empty() {
+        out.push_str(",\"tools\":[");
+        for (i, tool) in tools.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"type\":\"function\",\"function\":{\"name\":");
+            out.push_str(&crate::agent::tasks::json_string(&tool.name));
+            out.push_str(",\"description\":");
+            out.push_str(&crate::agent::tasks::json_string(&tool.description));
+            out.push_str(",\"parameters\":");
+            out.push_str(&raw_json_object(&tool.parameters));
+            out.push_str("}}");
+        }
+        out.push(']');
     }
     let tokens_field = if uses_max_completion_tokens(&config.model) {
         "max_completion_tokens"
     } else {
         "max_tokens"
     };
-    out.push_str("],\"");
+    out.push_str(",\"");
     out.push_str(tokens_field);
     out.push_str("\":");
     out.push_str(&max_tokens(config).to_string());
@@ -996,7 +1858,12 @@ fn completions_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool
 /// system prompt is a field of its own rather than a message, `max_tokens` is
 /// mandatory rather than optional, and a thinking model is asked for its budget
 /// rather than for an effort word.
-fn anthropic_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool) -> String {
+fn anthropic_body(
+    config: &AgentConfig,
+    messages: &[ChatMessage],
+    tools: &[ToolSpec],
+    stream: bool,
+) -> String {
     let (system, turns) = split_system(messages);
     let ceiling = max_tokens(config);
     let mut out = String::from("{\"model\":");
@@ -1007,16 +1874,96 @@ fn anthropic_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool) 
         out.push_str(",\"system\":");
         out.push_str(&crate::agent::tasks::json_string(&system));
     }
+    if !tools.is_empty() {
+        out.push_str(",\"tools\":[");
+        for (i, tool) in tools.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"name\":");
+            out.push_str(&crate::agent::tasks::json_string(&tool.name));
+            out.push_str(",\"description\":");
+            out.push_str(&crate::agent::tasks::json_string(&tool.description));
+            out.push_str(",\"input_schema\":");
+            out.push_str(&raw_json_object(&tool.parameters));
+            out.push('}');
+        }
+        out.push(']');
+    }
     out.push_str(",\"messages\":[");
-    for (i, message) in turns.iter().enumerate() {
-        if i > 0 {
+    let mut grouped: Vec<(ChatRole, Vec<String>)> = Vec::new();
+    for message in &turns {
+        match message.role {
+            ChatRole::Tool => {
+                let block = format!(
+                    "{{\"type\":\"tool_result\",\"tool_use_id\":{},\"content\":{}}}",
+                    crate::agent::tasks::json_string(
+                        message.tool_call_id.as_deref().unwrap_or("")
+                    ),
+                    crate::agent::tasks::json_string(&message.content),
+                );
+                push_anthropic_block(&mut grouped, ChatRole::User, block);
+            }
+            ChatRole::Assistant => {
+                let mut blocks = Vec::new();
+                for thinking in &message.thinking {
+                    match thinking {
+                        ThinkingBlock::Thinking {
+                            thinking,
+                            signature,
+                        } => blocks.push(format!(
+                            "{{\"type\":\"thinking\",\"thinking\":{},\"signature\":{}}}",
+                            crate::agent::tasks::json_string(thinking),
+                            crate::agent::tasks::json_string(signature),
+                        )),
+                        ThinkingBlock::Redacted { data } => blocks.push(format!(
+                            "{{\"type\":\"redacted_thinking\",\"data\":{}}}",
+                            crate::agent::tasks::json_string(data),
+                        )),
+                    }
+                }
+                if !message.content.is_empty() || message.tool_calls.is_empty() {
+                    blocks.push(format!(
+                        "{{\"type\":\"text\",\"text\":{}}}",
+                        crate::agent::tasks::json_string(&message.content),
+                    ));
+                }
+                for call in &message.tool_calls {
+                    blocks.push(format!(
+                        "{{\"type\":\"tool_use\",\"id\":{},\"name\":{},\"input\":{}}}",
+                        crate::agent::tasks::json_string(&call.id),
+                        crate::agent::tasks::json_string(&call.name),
+                        raw_json_object(&call.arguments),
+                    ));
+                }
+                for block in blocks {
+                    push_anthropic_block(&mut grouped, ChatRole::Assistant, block);
+                }
+            }
+            _ => {
+                push_anthropic_block(
+                    &mut grouped,
+                    ChatRole::User,
+                    format!(
+                        "{{\"type\":\"text\",\"text\":{}}}",
+                        crate::agent::tasks::json_string(&message.content),
+                    ),
+                );
+            }
+        }
+    }
+    for (index, (role, blocks)) in grouped.iter().enumerate() {
+        if index > 0 {
             out.push(',');
         }
         out.push_str("{\"role\":");
-        out.push_str(&crate::agent::tasks::json_string(message.role.as_str()));
-        out.push_str(",\"content\":");
-        out.push_str(&crate::agent::tasks::json_string(&message.content));
-        out.push('}');
+        out.push_str(&crate::agent::tasks::json_string(match role {
+            ChatRole::Assistant => "assistant",
+            _ => "user",
+        }));
+        out.push_str(",\"content\":[");
+        out.push_str(&blocks.join(","));
+        out.push_str("]}");
     }
     out.push(']');
     // A budget, not a word: this protocol asks in tokens. The request is
@@ -1035,31 +1982,116 @@ fn anthropic_body(config: &AgentConfig, messages: &[ChatMessage], stream: bool) 
     out
 }
 
+fn push_anthropic_block(
+    grouped: &mut Vec<(ChatRole, Vec<String>)>,
+    role: ChatRole,
+    block: String,
+) {
+    if let Some((last_role, blocks)) = grouped.last_mut() {
+        if *last_role == role {
+            blocks.push(block);
+            return;
+        }
+    }
+    grouped.push((role, vec![block]));
+}
+
 /// The Gemini body.
 ///
 /// Streaming is not a field here — it is `:streamGenerateContent` in the URL —
 /// so this function takes no `stream` argument. The assistant's role is spelled
 /// `model`, the system prompt is `systemInstruction`, and the whole bill of
 /// settings lives under `generationConfig`.
-fn google_body(config: &AgentConfig, messages: &[ChatMessage]) -> String {
+fn google_body(config: &AgentConfig, messages: &[ChatMessage], tools: &[ToolSpec]) -> String {
     let (system, turns) = split_system(messages);
     let ceiling = max_tokens(config);
     let mut out = String::from("{\"contents\":[");
-    for (i, message) in turns.iter().enumerate() {
-        if i > 0 {
+    let mut i = 0usize;
+    let mut first_content = true;
+    while i < turns.len() {
+        if !first_content {
             out.push(',');
         }
-        out.push_str("{\"role\":");
-        let role = match message.role {
-            ChatRole::Assistant => "model",
-            _ => "user",
-        };
-        out.push_str(&crate::agent::tasks::json_string(role));
-        out.push_str(",\"parts\":[{\"text\":");
-        out.push_str(&crate::agent::tasks::json_string(&message.content));
-        out.push_str("}]}");
+        first_content = false;
+        match turns[i].role {
+            ChatRole::Tool => {
+                // Every functionResponse belonging to one model turn goes back
+                // as parts of a single user turn.
+                out.push_str("{\"role\":\"user\",\"parts\":[");
+                let mut first = true;
+                while i < turns.len() && turns[i].role == ChatRole::Tool {
+                    let message = &turns[i];
+                    if !first {
+                        out.push(',');
+                    }
+                    first = false;
+                    out.push_str("{\"functionResponse\":{\"name\":");
+                    out.push_str(&crate::agent::tasks::json_string(
+                        message.name.as_deref().unwrap_or("tool"),
+                    ));
+                    out.push_str(",\"response\":{\"result\":");
+                    out.push_str(&crate::agent::tasks::json_string(&message.content));
+                    out.push_str("}}}");
+                    i += 1;
+                }
+                out.push_str("]}");
+            }
+            _ => {
+                let message = &turns[i];
+                out.push_str("{\"role\":");
+                let role = if message.role == ChatRole::Assistant {
+                    "model"
+                } else {
+                    "user"
+                };
+                out.push_str(&crate::agent::tasks::json_string(role));
+                out.push_str(",\"parts\":[");
+                if message.role == ChatRole::Assistant && !message.tool_calls.is_empty() {
+                    let mut first = true;
+                    if !message.content.is_empty() {
+                        out.push_str("{\"text\":");
+                        out.push_str(&crate::agent::tasks::json_string(&message.content));
+                        out.push('}');
+                        first = false;
+                    }
+                    for call in &message.tool_calls {
+                        if !first {
+                            out.push(',');
+                        }
+                        first = false;
+                        out.push_str("{\"functionCall\":{\"name\":");
+                        out.push_str(&crate::agent::tasks::json_string(&call.name));
+                        out.push_str(",\"args\":");
+                        out.push_str(&raw_json_object(&call.arguments));
+                        out.push_str("}}");
+                    }
+                } else {
+                    out.push_str("{\"text\":");
+                    out.push_str(&crate::agent::tasks::json_string(&message.content));
+                    out.push('}');
+                }
+                out.push_str("]}");
+                i += 1;
+            }
+        }
     }
     out.push(']');
+    if !tools.is_empty() {
+        out.push_str(",\"tools\":[{\"functionDeclarations\":[");
+        for (i, tool) in tools.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"name\":");
+            out.push_str(&crate::agent::tasks::json_string(&tool.name));
+            out.push_str(",\"description\":");
+            out.push_str(&crate::agent::tasks::json_string(&tool.description));
+            out.push_str(",\"parameters\":");
+            out.push_str(&raw_json_object(&tool.parameters));
+            out.push('}');
+        }
+        out.push_str("]}]");
+    }
     if !system.is_empty() {
         out.push_str(",\"systemInstruction\":{\"parts\":[{\"text\":");
         out.push_str(&crate::agent::tasks::json_string(&system));
@@ -1152,13 +2184,20 @@ pub fn parse_completion(text: &str) -> Option<Completion> {
     let choices = field(text, "choices")?;
     let first = first_element(choices)?;
     let message = field(first, "message")?;
-    let content = field(message, "content")?;
-    let text_out = unquote(content)?;
-
+    let text_out = field(message, "content")
+        .and_then(unquote)
+        .unwrap_or_default();
+    let mut calls = Vec::new();
+    parse_openai_tool_calls(message, &mut calls);
+    if text_out.is_empty() && calls.is_empty() {
+        return None;
+    }
     let usage = field(text, "usage").map(parse_usage).unwrap_or_default();
     Some(Completion {
         text: text_out,
         usage,
+        tool_calls: calls,
+        thinking: Vec::new(),
     })
 }
 
@@ -1465,15 +2504,10 @@ mod tests {
         let body = request_body(
             &config("http://x/v1"),
             &[
-                ChatMessage {
-                    role: ChatRole::System,
-                    content: "you are brief".to_string(),
-                },
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "hi\nthere".to_string(),
-                },
+                ChatMessage::new(ChatRole::System, "you are brief".to_string()),
+                ChatMessage::new(ChatRole::User, "hi\nthere".to_string()),
             ],
+            &[],
             false,
         );
         // A request is not a reply: reading one back yields nothing, which is
@@ -1497,10 +2531,8 @@ mod tests {
         cfg.max_tokens = 0;
         let body = request_body(
             &cfg,
-            &[ChatMessage {
-                role: ChatRole::User,
-                content: "hi".to_string(),
-            }],
+            &[ChatMessage::new(ChatRole::User, "hi".to_string())],
+            &[],
             false,
         );
         assert!(
@@ -1517,10 +2549,8 @@ mod tests {
         cfg.max_tokens = 512;
         let body = request_body(
             &cfg,
-            &[ChatMessage {
-                role: ChatRole::User,
-                content: "hi".to_string(),
-            }],
+            &[ChatMessage::new(ChatRole::User, "hi".to_string())],
+            &[],
             false,
         );
         assert!(body.contains("\"max_tokens\":512"), "{body}");
@@ -1944,23 +2974,12 @@ mod tests {
         let body = request_body(
             &cfg,
             &[
-                ChatMessage {
-                    role: ChatRole::System,
-                    content: "be brief".to_string(),
-                },
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "hi".to_string(),
-                },
-                ChatMessage {
-                    role: ChatRole::Assistant,
-                    content: "hello".to_string(),
-                },
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "again".to_string(),
-                },
+                ChatMessage::new(ChatRole::System, "be brief".to_string()),
+                ChatMessage::new(ChatRole::User, "hi".to_string()),
+                ChatMessage::new(ChatRole::Assistant, "hello".to_string()),
+                ChatMessage::new(ChatRole::User, "again".to_string()),
             ],
+            &[],
             true,
         );
         assert!(body.contains("\"system\":\"be brief\""), "{body}");
@@ -1985,10 +3004,8 @@ mod tests {
         cfg.provider = ANTHROPIC_MESSAGES;
         let body = request_body(
             &cfg,
-            &[ChatMessage {
-                role: ChatRole::User,
-                content: "hi".to_string(),
-            }],
+            &[ChatMessage::new(ChatRole::User, "hi".to_string())],
+            &[],
             true,
         );
         assert!(!body.contains("thinking"), "{body}");
@@ -2006,19 +3023,11 @@ mod tests {
         let body = request_body(
             &cfg,
             &[
-                ChatMessage {
-                    role: ChatRole::System,
-                    content: "be brief".to_string(),
-                },
-                ChatMessage {
-                    role: ChatRole::Assistant,
-                    content: "hello".to_string(),
-                },
-                ChatMessage {
-                    role: ChatRole::User,
-                    content: "again".to_string(),
-                },
+                ChatMessage::new(ChatRole::System, "be brief".to_string()),
+                ChatMessage::new(ChatRole::Assistant, "hello".to_string()),
+                ChatMessage::new(ChatRole::User, "again".to_string()),
             ],
+            &[],
             true,
         );
         assert!(
@@ -2156,14 +3165,55 @@ mod tests {
         let outcome = client.chat(
             "t1",
             config("http://127.0.0.1:1/v1"),
-            vec![ChatMessage {
-                role: ChatRole::User,
-                content: "hi".to_string(),
-            }],
+            vec![ChatMessage::new(ChatRole::User, "hi".to_string())],
             Duration::from_millis(200),
         );
         // Nothing is listening, so this is `Unreachable` and not a hang.
         assert!(matches!(outcome, Err(Failure::Unreachable(_))));
+    }
+
+    #[test]
+    fn tool_arguments_must_be_a_real_json_object() {
+        for bad in ["", "not json", "{", "{} trailing", "{\"a\": }", "{'a':1}", "{\"a\":1,}"] {
+            assert!(!is_json_object(bad), "{bad:?} was accepted");
+            assert_eq!(normalize_arguments(bad), "{}", "{bad:?}");
+        }
+        for good in ["{}", " {\"a\":1} ", "{\"text\":\"a\\u0041\\n\",\"steps\":[1,true,null]}" ] {
+            assert!(is_json_object(good), "{good:?} was rejected");
+            assert_eq!(normalize_arguments(good), good.trim(), "{good:?}");
+        }
+    }
+
+    #[test]
+    fn consecutive_tool_results_share_one_user_turn() {
+        let calls = vec![
+            ToolCall { id: "a".into(), name: "one".into(), arguments: "{}".into() },
+            ToolCall { id: "b".into(), name: "two".into(), arguments: "{}".into() },
+        ];
+        let messages = vec![
+            ChatMessage::new(ChatRole::User, "go".to_string()),
+            ChatMessage::assistant_with_calls(String::new(), calls.clone()),
+            ChatMessage::tool_result(&calls[0], "first"),
+            ChatMessage::tool_result(&calls[1], "second"),
+        ];
+
+        let anthropic = request_body(
+            &AgentConfig { provider: ANTHROPIC_MESSAGES, ..config("http://127.0.0.1/v1") },
+            &messages,
+            &[],
+            false,
+        );
+        assert_eq!(anthropic.matches("\"role\":\"user\"").count(), 2, "{anthropic}");
+        assert_eq!(anthropic.matches("\"type\":\"tool_result\"").count(), 2, "{anthropic}");
+
+        let google = request_body(
+            &AgentConfig { provider: GOOGLE_GENERATIVE_AI, ..config("http://127.0.0.1/v1") },
+            &messages,
+            &[],
+            false,
+        );
+        assert_eq!(google.matches("\"role\":\"user\"").count(), 2, "{google}");
+        assert_eq!(google.matches("\"functionResponse\"").count(), 2, "{google}");
     }
 
     #[test]
@@ -2178,9 +3228,364 @@ mod tests {
             let mut buffer = body.to_string();
             let mut usage = Usage::default();
             let batch = read_events(provider, &mut buffer, &mut usage);
-            assert!(batch.done && batch.finished, "{provider}");
+            assert!(batch.finished, "{provider}");
+            if provider != GOOGLE_GENERATIVE_AI {
+                assert!(batch.done, "{provider}");
+            }
             assert_eq!(batch.text, "hi");
             assert_eq!(usage.output, 7);
         }
+    }
+
+    fn sse_http(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    fn json_http(body: &str) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        )
+    }
+
+    /// One HTTP server that answers a single request after `delay`, and returns
+    /// the bytes of that request.
+    fn serve_once(
+        response: String,
+        delay: Duration,
+    ) -> (u16, std::thread::JoinHandle<String>) {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().expect("the address").port();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            let Ok((mut socket, _)) = listener.accept() else {
+                return String::new();
+            };
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                match socket.read(&mut byte) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => request.push(byte[0]),
+                }
+            }
+            let head = String::from_utf8_lossy(&request).to_lowercase();
+            let length = head
+                .split("content-length:")
+                .nth(1)
+                .and_then(|rest| rest.split(['\r', '\n']).next())
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            let mut got = 0;
+            while got < length {
+                match socket.read(&mut body[got..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            request.extend_from_slice(&body[..got]);
+            let _ = socket.write_all(response.as_bytes());
+            let _ = socket.flush();
+            std::thread::sleep(Duration::from_millis(20));
+            String::from_utf8_lossy(&request).into_owned()
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn anthropic_stream_assembles_tool_use_and_replays_thinking() {
+        let body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":4}}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"consider\",\"signature\":\"sig\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"read_serial_log\",\"input\":{}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"limit\\\":\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"10}\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        )
+        .to_string();
+        let mut buffer = body;
+        let mut usage = Usage::default();
+        let mut calls = ToolCallCollector::default();
+        let batch = read_events_with_tools(
+            ANTHROPIC_MESSAGES,
+            &mut buffer,
+            &mut usage,
+            &mut calls,
+        );
+        assert!(batch.done && batch.finished);
+        let (tool_calls, thinking) = calls.into_parts();
+        assert_eq!(tool_calls.len(), 1);
+        assert_eq!(tool_calls[0].id, "toolu_1");
+        assert_eq!(tool_calls[0].name, "read_serial_log");
+        assert_eq!(tool_calls[0].arguments, "{\"limit\":10}");
+        assert_eq!(
+            thinking,
+            vec![ThinkingBlock::Thinking {
+                thinking: "consider".to_string(),
+                signature: "sig".to_string(),
+            }]
+        );
+        assert_eq!(usage.input, 4);
+        assert_eq!(usage.output, 3);
+
+        let cfg = AgentConfig {
+            provider: ANTHROPIC_MESSAGES,
+            ..config("http://x/v1")
+        };
+        let request = request_body(
+            &cfg,
+            &[
+                ChatMessage::new(ChatRole::User, "go".to_string()),
+                ChatMessage::assistant_with_calls_and_thinking(
+                    "",
+                    tool_calls,
+                    thinking,
+                ),
+            ],
+            &[],
+            true,
+        );
+        assert!(
+            request.contains(
+                "\"type\":\"thinking\",\"thinking\":\"consider\",\"signature\":\"sig\""
+            ),
+            "{request}"
+        );
+        assert!(
+            request.contains("\"type\":\"tool_use\",\"id\":\"toolu_1\""),
+            "{request}"
+        );
+        assert!(request.contains("\"input\":{\"limit\":10}"), "{request}");
+    }
+
+    #[test]
+    fn anthropic_whole_response_keeps_redacted_thinking() {
+        let body = r#"{"content":[{"type":"redacted_thinking","data":"opaque"},{"type":"tool_use","name":"read_serial_log","input":{}}],"usage":{"input_tokens":2,"output_tokens":1}}"#;
+        let completion = parse_whole(ANTHROPIC_MESSAGES, body).expect("a completion");
+        assert_eq!(
+            completion.thinking,
+            vec![ThinkingBlock::Redacted {
+                data: "opaque".to_string()
+            }]
+        );
+        assert_eq!(completion.tool_calls[0].id, "call_1");
+        assert_eq!(completion.tool_calls[0].arguments, "{}");
+    }
+
+    #[test]
+    fn google_stream_collects_tool_calls_and_trailing_usage() {
+        let body = concat!(
+            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"let me check\"},{\"functionCall\":{\"name\":\"read_serial_log\",\"args\":{\"limit\":5}}}]},\"finishReason\":\"STOP\"}]}\n\n",
+            "data: {\"usageMetadata\":{\"promptTokenCount\":6,\"candidatesTokenCount\":4,\"totalTokenCount\":10}}\n\n"
+        )
+        .to_string();
+        let mut buffer = body;
+        let mut usage = Usage::default();
+        let mut calls = ToolCallCollector::default();
+        let batch = read_events_with_tools(
+            GOOGLE_GENERATIVE_AI,
+            &mut buffer,
+            &mut usage,
+            &mut calls,
+        );
+        assert!(batch.finished);
+        assert_eq!(batch.text, "let me check");
+        assert_eq!(usage.input, 6);
+        assert_eq!(usage.output, 4);
+        assert_eq!(usage.total_tokens, 10);
+        let (tool_calls, _) = calls.into_parts();
+        assert_eq!(tool_calls[0].id, "call_1");
+        assert_eq!(tool_calls[0].name, "read_serial_log");
+        assert_eq!(tool_calls[0].arguments, "{\"limit\":5}");
+    }
+
+    #[test]
+    fn empty_tool_call_ids_receive_distinct_fallbacks() {
+        let mut calls = Vec::new();
+        parse_openai_tool_calls(
+            r#"{"tool_calls":[{"id":"","function":{"name":"a","arguments":"{}"}},{"function":{"name":"b","arguments":"{}"}}]}"#,
+            &mut calls,
+        );
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[1].id, "call_2");
+
+        let mut collector = ToolCallCollector::default();
+        merge_tool_calls(
+            OPENAI_COMPLETIONS,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"a","arguments":"{}"}}]}}]}"#,
+            &mut collector,
+        );
+        merge_tool_calls(
+            OPENAI_COMPLETIONS,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"name":"b","arguments":"{}"}}]}}]}"#,
+            &mut collector,
+        );
+        let (calls, _) = collector.into_parts();
+        assert_eq!(calls[0].id, "call_1");
+        assert_eq!(calls[1].id, "call_2");
+    }
+
+    #[test]
+    fn urls_keep_query_fragments_and_full_paths() {
+        assert_eq!(
+            chat_url("http://x/v1?api-version=1"),
+            "http://x/v1/chat/completions?api-version=1"
+        );
+        assert_eq!(
+            chat_url("http://x/v1/chat/completions?api=1#frag"),
+            "http://x/v1/chat/completions?api=1#frag"
+        );
+        assert_eq!(
+            messages_url("http://x/v1?k=1"),
+            "http://x/v1/messages?k=1"
+        );
+        let cfg = AgentConfig {
+            provider: GOOGLE_GENERATIVE_AI,
+            model: "gemini-x".to_string(),
+            ..config("http://x/v1beta/models/gemini-x:generateContent?key=k#frag")
+        };
+        assert_eq!(
+            endpoint_url(&cfg),
+            "http://x/v1beta/models/gemini-x:streamGenerateContent?key=k&alt=sse#frag"
+        );
+        let already = AgentConfig {
+            provider: GOOGLE_GENERATIVE_AI,
+            model: "gemini-x".to_string(),
+            ..config("http://x/v1beta/models/gemini-x:streamGenerateContent?alt=sse&key=k")
+        };
+        assert_eq!(
+            endpoint_url(&already),
+            "http://x/v1beta/models/gemini-x:streamGenerateContent?alt=sse&key=k"
+        );
+    }
+
+    #[test]
+    fn a_trailing_sse_event_without_a_blank_line_is_flushed() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"tail\"},\"finish_reason\":\"stop\"}]}";
+        let (port, server) = serve_once(sse_http(body), Duration::ZERO);
+        let outcome = AgentClient::spawn().chat(
+            "t",
+            config(&format!("http://127.0.0.1:{port}/v1")),
+            vec![ChatMessage::new(ChatRole::User, "hi".to_string())],
+            Duration::from_secs(2),
+        );
+        let completion = outcome.expect("the tail was read");
+        assert_eq!(completion.text, "tail");
+        let request = server.join().expect("the server");
+        assert!(request.starts_with("POST /v1/chat/completions"), "{request}");
+    }
+
+    #[test]
+    fn a_json_error_on_200_is_reported_and_redacted() {
+        let body = r#"{"error":{"message":"bad key sk-secret"}}"#;
+        let (port, server) = serve_once(json_http(body), Duration::ZERO);
+        let cfg = AgentConfig {
+            api_key: "sk-secret".to_string(),
+            ..config(&format!("http://127.0.0.1:{port}/v1"))
+        };
+        let outcome = AgentClient::spawn().chat(
+            "t",
+            cfg,
+            vec![ChatMessage::new(ChatRole::User, "hi".to_string())],
+            Duration::from_secs(2),
+        );
+        match outcome {
+            Err(Failure::Unreachable(message)) => {
+                assert!(message.contains("bad key"), "{message}");
+                assert!(!message.contains("sk-secret"), "{message}");
+                assert!(message.contains("[redacted]"), "{message}");
+            }
+            other => panic!("expected the provider error, got {other:?}"),
+        }
+        server.join().expect("the server");
+    }
+
+    #[test]
+    fn concurrent_requests_are_run_as_independent_tasks() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+        let (slow_port, slow_server) =
+            serve_once(sse_http(body), Duration::from_millis(1200));
+        let (fast_port, fast_server) = serve_once(sse_http(body), Duration::ZERO);
+        let client = AgentClient::spawn();
+        let slow = client
+            .submit(
+                "slow",
+                config(&format!("http://127.0.0.1:{slow_port}/v1")),
+                vec![ChatMessage::new(ChatRole::User, "slow".to_string())],
+            )
+            .expect("a job");
+        let fast = client
+            .submit(
+                "fast",
+                config(&format!("http://127.0.0.1:{fast_port}/v1")),
+                vec![ChatMessage::new(ChatRole::User, "fast".to_string())],
+            )
+            .expect("a job");
+        let started = std::time::Instant::now();
+        let fast_done = loop {
+            match fast.recv_timeout(Duration::from_millis(50)) {
+                Ok((_, Progress::Done(_))) => break true,
+                Ok(_) => {}
+                Err(_) if started.elapsed() < Duration::from_millis(900) => {}
+                Err(_) => break false,
+            }
+        };
+        assert!(
+            fast_done,
+            "the fast request waited behind the slow one ({:?})",
+            started.elapsed()
+        );
+        assert!(started.elapsed() < Duration::from_millis(900));
+        let mut slow_done = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match slow.recv_timeout(left) {
+                Ok((_, Progress::Done(_))) => {
+                    slow_done = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(slow_done, "the slow request never completed");
+        fast_server.join().expect("fast server");
+        slow_server.join().expect("slow server");
+    }
+
+    #[test]
+    fn a_silent_server_times_out_instead_of_hanging() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"late\"},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: [DONE]\r\n\r\n";
+        let (port, server) = serve_once(sse_http(body), Duration::from_millis(350));
+        let started = std::time::Instant::now();
+        let outcome = AgentClient::spawn().chat(
+            "t",
+            config(&format!("http://127.0.0.1:{port}/v1")),
+            vec![ChatMessage::new(ChatRole::User, "hi".to_string())],
+            Duration::from_millis(120),
+        );
+        assert!(matches!(outcome, Err(Failure::Unreachable(_))), "{outcome:?}");
+        assert!(started.elapsed() < Duration::from_millis(300));
+        let _ = server.join();
     }
 }

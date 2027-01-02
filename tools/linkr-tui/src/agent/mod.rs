@@ -8,9 +8,10 @@
 //! the same logic runs against the web's localStorage, a JSON file, or an
 //! in-memory test map.
 //!
-//! The LLM transport is still outside this crate. A model is a network service
-//! the host process speaks to over HTTPS, and this crate is deliberately
-//! zero-dependency — so the transport is a seam, not a missing piece.
+//! The LLM transport lives beside this layer in [`runtime`]: a streamed round
+//! trip over `reqwest`/rustls with tool calling for OpenAI-compatible,
+//! Anthropic and Google endpoints. [`tools`] defines the tool set, approval
+//! gate and the bounded multi-turn loop the TUI runs on top of it.
 //!
 //! The execution policy is *not* missing and never was: it lives in
 //! `src/exec/approval.rs` and `src/exec/policy.rs`, which port it from the same
@@ -30,4 +31,8 @@ pub mod runtime;
 pub mod session;
 pub mod store;
 pub mod tasks;
+pub mod skills;
+pub mod tool_groups;
+pub mod web;
+pub mod tools;
 pub mod usage;

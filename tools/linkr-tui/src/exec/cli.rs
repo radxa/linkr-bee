@@ -347,6 +347,133 @@ fn attempt_once(app: &mut App, run: &Run, format: Format, quiet: bool) -> Attemp
     }
 }
 
+/// The captured outcome of one non-printing command run, for the assistant's
+/// tool loop.
+#[derive(Debug, Clone)]
+pub struct Captured {
+    pub outcome: Outcome,
+    pub output: String,
+    pub bytes: usize,
+    pub elapsed: Duration,
+}
+
+impl Captured {
+    /// One compact text block the model can read as a tool result.
+    pub fn describe(&self) -> String {
+        let status = match &self.outcome {
+            Outcome::Rc(status) => format!("exit status {status}"),
+            Outcome::Idle => "output went idle; no exit status was read".to_string(),
+            Outcome::NeedsInput(prompt) => format!("needs input: {prompt}"),
+            Outcome::Timeout => "timed out; the command may still be running".to_string(),
+            Outcome::Lost => "the link went away mid-command".to_string(),
+            Outcome::Refused(why) | Outcome::ControlRefused(why) => format!("not sent: {why}"),
+        };
+        let text = if self.output.trim().is_empty() {
+            "(no output)".to_string()
+        } else {
+            self.output.trim_end().to_string()
+        };
+        let clipped = if text.chars().count() > 12_000 {
+            let mut out: String = text.chars().take(12_000).collect();
+            out.push_str("\n…[output truncated]");
+            out
+        } else {
+            text
+        };
+        format!(
+            "{status} ({:.2} s, {} bytes)\n{}",
+            self.elapsed.as_secs_f64(),
+            self.bytes,
+            clipped
+        )
+    }
+}
+
+/// Run one command and return its outcome plus captured output without
+/// printing anything. Used by the assistant's `run_shell_command` tool.
+pub fn run_captured(app: &mut App, run: &Run) -> Captured {
+    let was_collecting = app.collect_output;
+    let captured = run_captured_inner(app, run);
+    app.collect_output = was_collecting;
+    if !was_collecting {
+        // The captured bytes already belong to the tool result; leaving them
+        // queued would hand the same output to any later reader of `output`.
+        app.output.clear();
+    }
+    captured
+}
+
+fn run_captured_inner(app: &mut App, run: &Run) -> Captured {
+    app.collect_output = true;
+    let started = Instant::now();
+    if let Err(why) = cli::prepare_serial_input(app) {
+        return Captured {
+            outcome: if app.connected() {
+                Outcome::ControlRefused(why)
+            } else {
+                Outcome::Refused(why)
+            },
+            output: String::new(),
+            bytes: 0,
+            elapsed: started.elapsed(),
+        };
+    }
+    app.take_output();
+    let token = completion_marker();
+    let wire = wire_with_marker(&run.command, run.ending, &token);
+    if !app.send_bytes(&wire) {
+        return Captured {
+            outcome: Outcome::Refused(app.strings().not_connected.to_string()),
+            output: String::new(),
+            bytes: 0,
+            elapsed: started.elapsed(),
+        };
+    }
+    let deadline = started + run.timeout;
+    let mut seen = 0usize;
+    let mut quiet_since = Instant::now();
+    let mut tail: Vec<u8> = Vec::new();
+    let mut output: Vec<u8> = Vec::new();
+    let outcome = loop {
+        app.pump();
+        for chunk in app.take_output() {
+            seen += chunk.len();
+            tail.extend_from_slice(&chunk);
+            if tail.len() > TAIL {
+                tail.drain(..tail.len() - TAIL);
+            }
+            output.extend_from_slice(&chunk);
+            quiet_since = Instant::now();
+        }
+        if run.ending == Ending::RcMarker {
+            if let Some(status) = marker(&tail, &token) {
+                break Outcome::Rc(status);
+            }
+        }
+        if let Some(prompt) = prompt_waiting(&tail) {
+            break Outcome::NeedsInput(prompt);
+        }
+        if !app.session.is_live() {
+            break Outcome::Lost;
+        }
+        if let Ending::Idle(window) = run.ending {
+            if quiet_since.elapsed() >= window {
+                break Outcome::Idle;
+            }
+        }
+        if Instant::now() >= deadline {
+            break Outcome::Timeout;
+        }
+        std::thread::sleep(POLL);
+    };
+    Captured {
+        outcome,
+        output: cli::lossy(&output),
+        bytes: seen,
+        elapsed: started.elapsed(),
+    }
+}
+
 /// Read the target's state before a retry, the way the reference client does:
 /// a retry that does not know whether the link still answers is a second
 /// guess, not a second attempt.

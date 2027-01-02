@@ -370,10 +370,27 @@ impl TerminalPane {
     }
 
     /// Write the retained output to `path`, returning the bytes written.
+    ///
+    /// Scrollback is already bounded, and this second ceiling keeps a future
+    /// larger history (or a very wide terminal) from turning one menu click
+    /// into a multi-megabyte file. When it applies, it keeps the newest tail:
+    /// the end is where the command just run and its answer are.
     pub fn save_log(&self, path: &Path) -> io::Result<usize> {
+        const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
         let text = self.visible_text();
-        std::fs::write(path, &text)?;
-        Ok(text.len())
+        let bytes = if text.len() <= MAX_LOG_BYTES {
+            text.into_bytes()
+        } else {
+            let mut start = text.len() - MAX_LOG_BYTES;
+            while !text.is_char_boundary(start) {
+                start += 1;
+            }
+            let mut kept = b"... earlier output truncated ...\n".to_vec();
+            kept.extend_from_slice(&text.as_bytes()[start..]);
+            kept
+        };
+        std::fs::write(path, &bytes)?;
+        Ok(bytes.len())
     }
 
     /// The window title, when the device has set one.

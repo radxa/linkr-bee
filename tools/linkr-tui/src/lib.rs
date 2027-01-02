@@ -8,6 +8,7 @@ pub mod accessory;
 pub mod agent;
 pub mod app;
 pub mod base64;
+pub mod sha256;
 pub mod capability;
 pub mod cli;
 pub mod clipboard;

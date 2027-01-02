@@ -139,6 +139,14 @@ The same operations are available as flags; `--capabilities` lists the full set
 for this build. Request fields are documented by the `capabilities` output and
 the project repository.
 
+JSON Lines events share one shape across commands and `--serve`: a result is
+`{"event":"result","what":"…","ok":true|false,"detail":"…"}` with any
+operation-specific fields alongside it (`rc`, `elapsed_ms`, `bytes`, `cols`,
+`rows`, …), and captured target output is
+`{"event":"output","t":<ms>,"data":"…"}` for `--exec` (the `t` timestamp is
+relative to the attempt) and `{"event":"output","data":"…"}` for output drained
+while waiting on the bridge.
+
 ## Exit codes
 
 | Code | Meaning |

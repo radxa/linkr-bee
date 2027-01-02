@@ -777,17 +777,7 @@ fn parse_args(prog: &str, argv: &[String]) -> Args {
             }
             "--loopback-timeout" => {
                 let raw = value("--loopback-timeout");
-                let seconds: f64 = raw
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|s| s.is_finite() && *s > 0.0)
-                    .unwrap_or_else(|| {
-                        fail(
-                            prog,
-                            &format!("invalid value '{raw}' for '--loopback-timeout <SECONDS>'"),
-                        )
-                    });
-                args.loopback_timeout = Duration::from_secs_f64(seconds);
+                args.loopback_timeout = parse_seconds(prog, "--loopback-timeout", &raw);
             }
             "--link-state" => args.link_state = true,
             "--doctor" => args.doctor = true,
@@ -957,6 +947,12 @@ fn parse_args(prog: &str, argv: &[String]) -> Args {
     // and the send that changed nothing comes back looking like success. The
     // password may arrive later through `--wifi-key-file`; the file's own
     // emptiness is checked when it is read.
+    if args.requests.wifi.is_some() && args.requests.wifi_off {
+        fail(prog, "choose either --wifi or --wifi-off");
+    }
+    if args.requests.webdav.is_some() && args.requests.webdav_off {
+        fail(prog, "choose either --webdav or --webdav-off");
+    }
     if let Some((ssid, password)) = &args.requests.wifi {
         if ssid.trim().is_empty() {
             fail(
@@ -997,6 +993,12 @@ fn parse_seconds(prog: &str, flag: &str, raw: &str) -> Duration {
                 &format!("invalid value '{raw}' for '{flag} <SECONDS>'"),
             )
         });
+    if seconds > Duration::MAX.as_secs_f64() {
+        fail(
+            prog,
+            &format!("invalid value '{raw}' for '{flag} <SECONDS>' (too large)"),
+        );
+    }
     Duration::from_secs_f64(seconds)
 }
 
@@ -1021,7 +1023,14 @@ fn parse_span(prog: &str, flag: &str, raw: &str) -> Duration {
                 &format!("invalid value '{raw}' for '{flag} <SECONDS|MS>'"),
             )
         });
-    Duration::from_secs_f64(value * scale)
+    let seconds = value * scale;
+    if !seconds.is_finite() || seconds > Duration::MAX.as_secs_f64() {
+        fail(
+            prog,
+            &format!("invalid value '{raw}' for '{flag} <SECONDS|MS>' (too large)"),
+        );
+    }
+    Duration::from_secs_f64(seconds)
 }
 
 /// What this tool is and can do: the document a caller reads before writing a
@@ -2202,22 +2211,32 @@ fn run(app: &mut App) -> io::Result<()> {
 #[cfg(feature = "tui")]
 fn event_loop(terminal: &mut Terminal<CrosstermBackend<Stdout>>, app: &mut App) -> io::Result<()> {
     let mut cadence = input_cadence::InputCadence::new(std::time::Instant::now());
+    let mut redraw = true;
     loop {
         // Resize before the pump: the bytes about to arrive are painted at the
         // size the pane is now, not the size it was when the user dragged the
         // window.
         fit_pane(terminal, app)?;
-        app.pump();
-        app.clock = local_clock();
-        if cadence.tick(std::time::Instant::now()) {
+        let ticked = cadence.tick(std::time::Instant::now());
+        if ticked {
             app.tick = app.tick.wrapping_add(1);
         }
-        terminal.draw(|frame| ui::draw(frame, app))?;
+        let changed = app.pump();
+        app.clock = local_clock();
+        // During the fast echo-poll window most 20 ms passes carry neither a
+        // key nor device bytes; repainting every one of them burned frames for
+        // nothing. The 250 ms tick still repaints clocks and animations, and a
+        // pump that moved state paints at once.
+        if redraw || ticked || changed {
+            terminal.draw(|frame| ui::draw(frame, app))?;
+            redraw = false;
+        }
 
         // Incoming transport data cannot wake crossterm's keyboard poll. After
         // input, revisit the transport within 20 ms rather than up to 250 ms.
         if event::poll(cadence.wait(std::time::Instant::now()))? {
             let event = event::read()?;
+            redraw = true;
             if matches!(&event, Event::Key(_) | Event::Paste(_)) {
                 cadence.input(std::time::Instant::now());
             }
@@ -2414,11 +2433,17 @@ fn handle_key(app: &mut App, key: KeyEvent) -> bool {
         // chord had been one shift away from the quit chord, which is exactly
         // where a chord pressed in a hurry must not be.
         (KeyCode::Char('Y'), true) if key.modifiers.contains(KeyModifiers::SHIFT) => {
+            if app.overlay_open() {
+                return false;
+            }
             let notice = app.copy_screen();
             app.push_notice(notice);
             return false;
         }
         (KeyCode::Char('l'), true) => {
+            if app.overlay_open() {
+                return false;
+            }
             app.clear_terminal();
             return false;
         }
@@ -2430,6 +2455,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> bool {
         // a key that could hide the sidebar from under a user who is trying to
         // focus it is a key that fights them. It is in the palette.
         (KeyCode::Up, true) => {
+            if app.overlay_open() {
+                return false;
+            }
             app.sidebar_visible = true;
             app.focus = Focus::Sidebar;
             return false;
@@ -2441,6 +2469,9 @@ fn handle_key(app: &mut App, key: KeyEvent) -> bool {
         // palette. Hiding it while the keyboard is on it hands the keyboard
         // back, which `toggle_sidebar` decides.
         (KeyCode::Char('b'), true) => {
+            if app.overlay_open() {
+                return false;
+            }
             let notice = app.toggle_sidebar();
             app.push_notice(notice);
             return false;

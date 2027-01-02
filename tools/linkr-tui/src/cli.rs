@@ -498,7 +498,10 @@ pub fn subcommands_words() -> String {
 /// subcommand.
 fn takes_a_value(flag: &str) -> Option<bool> {
     let known = FLAGS.iter().find(|known| known.name == flag)?;
-    Some(!matches!(known.value, Value::None))
+    match known.value {
+        Value::None | Value::Optional => Some(false),
+        _ => Some(true),
+    }
 }
 
 /// Rewrite a subcommand form of the command line into the flag form.
@@ -2383,7 +2386,7 @@ fn drain(app: &mut App, format: Format) {
             Format::Text => print_raw(&chunk),
             Format::Json => println!(
                 "{}",
-                json_line(&[("event", "output"), ("text", &lossy(&chunk))])
+                json_line(&[("event", "output"), ("data", &lossy(&chunk))])
             ),
         }
     }
@@ -2573,9 +2576,9 @@ fn report_query(app: &App, query: crate::device::Query, format: Format) -> i32 {
                 ("event", Json::Text("result")),
                 ("what", Json::Text(query_name(query))),
                 ("ok", Json::Bool(true)),
-                // Raw: the writer escapes the string, and a newline escaped
-                // here first came out as a literal `\n` in the value.
-                ("reply", Json::Text(&detail)),
+                // Same field name as every other result event, including
+                // failures, so a script reads one key for the outcome.
+                ("detail", Json::Text(&detail)),
             ])
         ),
     }

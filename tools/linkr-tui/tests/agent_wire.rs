@@ -64,6 +64,125 @@ fn fake_model(stream: &'static str) -> (u16, std::thread::JoinHandle<Vec<u8>>) {
     (port, handle)
 }
 
+/// Serve one chat-completions request per stream, in order, and collect every
+/// request body the model received.
+fn fake_model_turns(
+    streams: &[&'static str],
+) -> (u16, std::thread::JoinHandle<Vec<Vec<u8>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("the address").port();
+    let streams: Vec<&'static str> = streams.to_vec();
+    let handle = std::thread::spawn(move || {
+        let mut bodies = Vec::new();
+        for stream in streams {
+            let Ok((mut socket, _)) = listener.accept() else {
+                break;
+            };
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                match socket.read(&mut byte) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => request.push(byte[0]),
+                }
+            }
+            let head = String::from_utf8_lossy(&request).to_lowercase();
+            let length = head
+                .split("content-length:")
+                .nth(1)
+                .and_then(|rest| rest.split(['\r', '\n']).next())
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            let mut body = vec![0u8; length];
+            let mut got = 0;
+            while got < length {
+                match socket.read(&mut body[got..]) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => got += n,
+                }
+            }
+            bodies.push(body[..got].to_vec());
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                stream.len(),
+                stream
+            );
+            let _ = socket.write_all(response.as_bytes());
+            let _ = socket.flush();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        bodies
+    });
+    (port, handle)
+}
+
+fn tool_call_stream(name: &str, arguments: &str) -> String {
+    format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{{\"name\":\"{name}\",\"arguments\":{}}}}}]}}}}]}}\r\n\r\n\
+         data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}],\"usage\":{{\"prompt_tokens\":5,\"completion_tokens\":2}}}}\r\n\r\n\
+         data: [DONE]\r\n\r\n",
+        linkr_tui::agent::tasks::json_string(arguments),
+    )
+}
+
+fn final_stream(text: &str) -> String {
+    format!(
+        "data: {{\"choices\":[{{\"delta\":{{\"content\":{}}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":7,\"completion_tokens\":3}}}}\r\n\r\ndata: [DONE]\r\n\r\n",
+        linkr_tui::agent::tasks::json_string(text),
+    )
+}
+
+fn pump_until_status(app: &mut App, wanted: &str) -> String {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        app.pump();
+        let status = app
+            .assistant
+            .tasks
+            .first()
+            .map(|task| task.status.clone())
+            .unwrap_or_default();
+        if status == wanted {
+            return status;
+        }
+        if status == "answered" || status == "failed" {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    app.assistant
+        .tasks
+        .first()
+        .map(|task| task.status.clone())
+        .unwrap_or_default()
+}
+
+fn key(app: &mut App, code: crossterm::event::KeyCode) {
+    linkr_tui::views::assistant::handle_key(
+        app,
+        crossterm::event::KeyEvent::new(code, crossterm::event::KeyModifiers::NONE),
+    );
+}
+
+struct LoopbackLink;
+
+impl linkr_tui::transport::Link for LoopbackLink {
+    fn open(
+        self: Box<Self>,
+    ) -> std::io::Result<(
+        Box<dyn linkr_tui::transport::LinkReader>,
+        Box<dyn linkr_tui::transport::LinkWriter>,
+    )> {
+        Box::new(linkr_tui::transport::stdio::StdioBridge::loopback()).open()
+    }
+    fn kind(&self) -> linkr_tui::transport::LinkKind {
+        linkr_tui::transport::LinkKind::Stdio
+    }
+    fn describe(&self) -> String {
+        "stdio: loopback".to_string()
+    }
+}
+
 fn configured_app(port: u16) -> App {
     let mut app = App {
         lang: linkr_tui::i18n::Lang::Zh,
@@ -203,4 +322,221 @@ fn a_200_with_no_completion_is_a_failure_rather_than_an_empty_reply() {
     assert_eq!(status, "failed");
     assert!(task.summary.contains("没有回答"), "{}", task.summary);
     server.join().expect("the server");
+}
+
+#[test]
+fn a_local_tool_runs_and_its_result_is_sent_back_to_the_model() {
+    let first = tool_call_stream("read_serial_log", r#"{"limit":100}"#);
+    let second = final_stream("the journal is empty");
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let second: &'static str = Box::leak(second.into_boxed_str());
+    let (port, server) = fake_model_turns(&[first, second]);
+    let mut app = configured_app(port);
+    send_prompt(&mut app, "check the log");
+
+    let status = settle(&mut app);
+    assert_eq!(
+        status, "answered",
+        "{}",
+        app.assistant.tasks.first().map(|t| &t.summary).cloned().unwrap_or_default()
+    );
+    assert!(
+        app.assistant.tasks[0].summary.ends_with("the journal is empty"),
+        "the final answer was not kept: {}",
+        app.assistant.tasks[0].summary
+    );
+    assert!(
+        app.assistant.tasks[0].summary.contains("[tool read_serial_log]"),
+        "the tool trace was not kept: {}",
+        app.assistant.tasks[0].summary
+    );
+    assert_eq!(app.assistant.chat().usage, (12, 5), "both model turns were billed once");
+
+    let bodies = server.join().expect("the server");
+    assert_eq!(bodies.len(), 2, "the model was not asked a second turn");
+    let second_request = String::from_utf8_lossy(&bodies[1]);
+    assert!(
+        second_request.contains("\"role\":\"assistant\"")
+            && second_request.contains("\"tool_calls\""),
+        "the assistant tool-call turn was not sent back: {second_request}"
+    );
+    assert!(
+        second_request.contains("\"role\":\"tool\"")
+            && second_request.contains("\"tool_call_id\":\"call_1\""),
+        "the tool result was not sent back: {second_request}"
+    );
+    assert!(
+        second_request.contains("serial journal is empty"),
+        "the tool result text was not in the request: {second_request}"
+    );
+}
+
+#[test]
+fn a_denied_tool_call_is_reported_and_not_retried() {
+    let first = tool_call_stream("run_shell_command", r#"{"command":"rm -rf /tmp/linkr-denied-test"}"#);
+    let second = final_stream("understood; nothing was sent");
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let second: &'static str = Box::leak(second.into_boxed_str());
+    let (port, server) = fake_model_turns(&[first, second]);
+    let mut app = configured_app(port);
+    send_prompt(&mut app, "clean up");
+
+    let awaiting = pump_until_status(&mut app, "awaiting");
+    assert_eq!(awaiting, "awaiting", "the guarded command did not ask for approval");
+    assert!(
+        app.assistant.awaiting.as_deref().unwrap_or_default().contains("rm -rf"),
+        "the approval bar did not name the command: {:?}",
+        app.assistant.awaiting
+    );
+    key(&mut app, crossterm::event::KeyCode::Char('n'));
+
+    let status = settle(&mut app);
+    assert_eq!(status, "answered");
+    assert!(app.assistant.awaiting.is_none());
+
+    let bodies = server.join().expect("the server");
+    assert_eq!(bodies.len(), 2);
+    let second_request = String::from_utf8_lossy(&bodies[1]);
+    assert!(
+        second_request.contains("denied") && second_request.contains("nothing was sent"),
+        "the denial was not given to the model: {second_request}"
+    );
+}
+
+#[test]
+fn an_approved_tool_call_runs_on_the_connected_target() {
+    let first = tool_call_stream("run_shell_command", r#"{"command":"echo approved-ok"}"#);
+    let second = final_stream("the command printed approved-ok");
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let second: &'static str = Box::leak(second.into_boxed_str());
+    let (port, server) = fake_model_turns(&[first, second]);
+    let mut app = configured_app(port);
+    app.connect(Box::new(LoopbackLink)).expect("loopback opens");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && !app.connected() {
+        app.pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(app.connected(), "the loopback did not connect");
+
+    send_prompt(&mut app, "run the echo");
+    assert_eq!(pump_until_status(&mut app, "awaiting"), "awaiting");
+    key(&mut app, crossterm::event::KeyCode::Char('y'));
+
+    assert_eq!(settle(&mut app), "answered");
+    let bodies = server.join().expect("the server");
+    let second_request = String::from_utf8_lossy(&bodies[1]);
+    assert!(
+        second_request.contains("approved-ok") && second_request.contains("exit status 0"),
+        "the real command result was not returned to the model: {second_request}"
+    );
+}
+
+#[test]
+fn malformed_tool_arguments_are_sent_as_an_empty_object() {
+    let first = tool_call_stream("read_serial_log", "not json");
+    let second = final_stream("done");
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let second: &'static str = Box::leak(second.into_boxed_str());
+    let (port, server) = fake_model_turns(&[first, second]);
+    let mut app = configured_app(port);
+    send_prompt(&mut app, "go");
+    assert_eq!(settle(&mut app), "answered");
+    let bodies = server.join().expect("the server");
+    let second_request = String::from_utf8_lossy(&bodies[1]);
+    assert!(
+        second_request.contains("\"arguments\":\"{}\""),
+        "the invalid arguments were not normalized: {second_request}"
+    );
+}
+
+#[test]
+fn ask_user_pauses_and_the_answer_is_sent_back() {
+    let first = tool_call_stream(
+        "ask_user",
+        r#"{"question":"Pick one","options":[{"label":"A"},{"label":"B","description":"second"}]}"#,
+    );
+    let second = final_stream("picked");
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let second: &'static str = Box::leak(second.into_boxed_str());
+    let (port, server) = fake_model_turns(&[first, second]);
+    let mut app = configured_app(port);
+    send_prompt(&mut app, "ask me");
+    assert_eq!(pump_until_status(&mut app, "awaiting"), "awaiting");
+    assert!(app
+        .agent_runs
+        .iter()
+        .any(|run| run.pending_question.is_some()));
+
+    key(&mut app, crossterm::event::KeyCode::Down);
+    key(&mut app, crossterm::event::KeyCode::Char(' '));
+    key(&mut app, crossterm::event::KeyCode::Enter);
+
+    assert_eq!(settle(&mut app), "answered");
+    let bodies = server.join().expect("the server");
+    let second_request = String::from_utf8_lossy(&bodies[1]);
+    assert!(
+        second_request.contains("answered") && second_request.contains("Pick one") && second_request.contains("B"),
+        "the question answer was not sent back: {second_request}"
+    );
+}
+
+#[test]
+fn a_cancelled_question_is_not_guessed() {
+    let first = tool_call_stream(
+        "ask_user",
+        r#"{"question":"Pick one","options":[{"label":"A"},{"label":"B"}]}"#,
+    );
+    let second = final_stream("cancelled");
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let second: &'static str = Box::leak(second.into_boxed_str());
+    let (port, server) = fake_model_turns(&[first, second]);
+    let mut app = configured_app(port);
+    send_prompt(&mut app, "ask me");
+    assert_eq!(pump_until_status(&mut app, "awaiting"), "awaiting");
+    key(&mut app, crossterm::event::KeyCode::Esc);
+
+    assert_eq!(settle(&mut app), "answered");
+    let bodies = server.join().expect("the server");
+    let second_request = String::from_utf8_lossy(&bodies[1]);
+    assert!(
+        second_request.contains("cancelled"),
+        "cancellation was not reported: {second_request}"
+    );
+}
+
+#[test]
+fn load_tools_adds_the_group_to_the_next_request() {
+    let first = tool_call_stream("load_tools", r#"{"groups":["web"]}"#);
+    let second = final_stream("loaded");
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let second: &'static str = Box::leak(second.into_boxed_str());
+    let (port, server) = fake_model_turns(&[first, second]);
+    let mut app = configured_app(port);
+    send_prompt(&mut app, "load web");
+    assert_eq!(settle(&mut app), "answered");
+    let bodies = server.join().expect("the server");
+    let second_request = String::from_utf8_lossy(&bodies[1]);
+    assert!(
+        second_request.contains("read_web_page") && second_request.contains("search_radxa_docs"),
+        "the loaded group was not offered on the next turn: {second_request}"
+    );
+}
+
+#[test]
+fn load_skill_returns_the_workflow_guidance() {
+    let first = tool_call_stream("load_skill", r#"{"name":"boot-diagnosis"}"#);
+    let second = final_stream("loaded");
+    let first: &'static str = Box::leak(first.into_boxed_str());
+    let second: &'static str = Box::leak(second.into_boxed_str());
+    let (port, server) = fake_model_turns(&[first, second]);
+    let mut app = configured_app(port);
+    send_prompt(&mut app, "load boot skill");
+    assert_eq!(settle(&mut app), "answered");
+    let bodies = server.join().expect("the server");
+    let second_request = String::from_utf8_lossy(&bodies[1]);
+    assert!(
+        second_request.contains("Boot diagnosis workflow"),
+        "the skill body was not returned: {second_request}"
+    );
 }
